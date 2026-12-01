@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <meta name="theme-color" content="#101110">
+  <title>OpenWaves · Estúdio</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <div id="root"><main><p>Abrindo o estúdio…</p></main></div>
+  <dialog id="dialog" aria-labelledby="dialog-title"></dialog>
+  <dialog id="navigation" aria-label="Menu do estúdio"></dialog>
+  <section id="listen" aria-label="Player do estúdio" hidden>
+    <div class="track-caption"><strong id="listen-title"></strong><select id="listen-version" aria-label="Versão para ouvir"></select></div>
+    <audio preload="none" aria-label="Prévia da demo"></audio>
+    <div class="preview-controls">
+      <button type="button" class="preview-play" aria-label="Reproduzir"><span aria-hidden="true"></span></button>
+      <output id="preview-time" aria-hidden="true">0:00 / 0:00</output>
+      <input id="preview-seek" aria-label="Posição da faixa" type="range" min="0" max="1" step="0.1" value="0" disabled>
+      <button type="button" id="preview-mute" aria-label="Silenciar" aria-pressed="false">Som</button>
+      <input id="preview-volume" aria-label="Volume do estúdio" type="range" min="0" max="1" step="0.01" value="1">
+    </div>
+    <div class="actions"><button data-act="share-current">Compartilhar</button><button data-act="stop-preview" aria-label="Fechar player">×</button></div>
+  </section>
+  <div id="notice" role="status" aria-live="polite"></div>
+</body></html>

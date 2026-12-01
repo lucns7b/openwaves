@@ -1,0 +1,15 @@
+# Implantação na Cloudflare
+
+O repositório inclui IDs de desenvolvimento. Execute provisão e deploy apenas quando a conta, o domínio e o uso externo estiverem aprovados. Os comandos desta página operam em recursos reais. A interface do estúdio permanece local.
+
+1. Confirme Workers Free, D1 Free, R2 Standard e Resend Free. R2 usa faturamento por consumo acima da franquia Standard. Verifique disponibilidade e alertas na conta. ([Workers](https://developers.cloudflare.com/workers/platform/pricing/), [D1](https://developers.cloudflare.com/d1/platform/pricing/), [R2](https://developers.cloudflare.com/r2/pricing/), [Resend](https://resend.com/pricing))
+2. Instale com `npm ci`. Use a CLI instalada no projeto. Autentique-se com `npx wrangler login` ou credencial da conta provisionada fora do repositório. ([Wrangler](https://developers.cloudflare.com/workers/wrangler/install-and-update/))
+3. Crie D1 com `npx wrangler d1 create openwaves` e o bucket com `npx wrangler r2 bucket create openwaves-private`. Substitua o ID de D1 em `wrangler.jsonc`. Confirme classe Standard e mantenha acesso público ao bucket desabilitado. ([R2](https://developers.cloudflare.com/r2/), [D1](https://developers.cloudflare.com/d1/))
+4. Defina uma rota HTTPS em domínio de sua conta. Mantenha `workers_dev` e `preview_urls` desativados se usar domínio próprio. Ajuste `MAIL_FROM` para o remetente verificado. O modo local `DEV_MAIL` fica ausente da configuração remota.
+5. Configure `ADMIN_TOKEN`, `AUTH_SECRET` e `RESEND_API_KEY` com `npx wrangler secret put NOME`. Gere dois segredos aleatórios e independentes para o Worker. Guarde as cópias em um cofre. A chave Resend deve ter permissão de envio no domínio verificado. ([Resend](https://resend.com/docs))
+6. Execute `npm run check`, `npm run build`, `npm test` e `npx wrangler deploy --dry-run`. Aplique a migração com `npx wrangler d1 migrations apply DB --remote`. Execute `npx wrangler deploy` quando autorizado.
+7. Configure o estúdio local com `OPENWAVES_CLOUD_URL` e `OPENWAVES_LISTENER_URL` apontando ao domínio HTTPS do Worker. Para `OPENWAVES_ADMIN_TOKEN_FILE`, monte um arquivo de leitura com o mesmo segredo administrativo, fora de OneDrive. Em Compose, use uma configuração local de override ou execute apenas o estúdio com o volume privado e essas variáveis. Valide primeiro com dados sintéticos.
+
+A rota administrativa verifica uma credencial Bearer longa e independente. Guarde o arquivo de credencial apenas no host autorizado. Preserve o segredo de autenticação durante recuperações para manter convites emitidos. Para invalidar todos os convites existentes, rotacione esse segredo e reemita os links.
+
+A sala entrega o conteúdo ao ouvinte mesmo quando o estúdio estiver desligado. Para atualizar o branding da página, altere `web/brand.ts` e a imagem da sala antes do build. O nome mostrado no estúdio pode ser alterado nas configurações.

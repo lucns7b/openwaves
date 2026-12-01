@@ -1,0 +1,52 @@
+name: openwaves
+services:
+  worker:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8787:8787"
+    volumes:
+      - distribution:/state
+      - bridge:/bridge
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8787/').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 4s
+      retries: 30
+      start_period: 20s
+  studio:
+    build:
+      context: .
+      dockerfile: audio/Dockerfile
+      target: studio
+    command: ["python3","-m","studio"]
+    restart: unless-stopped
+    depends_on:
+      worker:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8765:8765"
+    volumes:
+      - library:/data
+      - bridge:/run/openwaves:ro
+    environment:
+      OPENWAVES_HOME: /data
+      OPENWAVES_BIND: 0.0.0.0
+      OPENWAVES_CLOUD_URL: http://worker:8787
+      OPENWAVES_LISTENER_URL: http://localhost:8787
+      OPENWAVES_ADMIN_TOKEN_FILE: /run/openwaves/admin-token
+  benchmark:
+    build:
+      context: .
+      dockerfile: audio/Dockerfile
+      target: benchmark
+    profiles: ["benchmark"]
+    network_mode: none
+    command: ["python3","-m","audio.benchmark","/bench/results"]
+    volumes:
+      - benchmark:/bench
+volumes:
+  distribution:
+  library:
+  bridge:
+  benchmark:

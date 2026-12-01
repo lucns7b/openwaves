@@ -1,0 +1,12 @@
+.git
+node_modules
+dist
+.wrangler
+.dev.vars*
+.env*
+__pycache__
+**/__pycache__
+test-results
+playwright-report
+docs
+tests

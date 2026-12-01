@@ -1,0 +1,894 @@
+{
+  "timestampUTC": "2026-11-30T18:34:36.842304+00:00",
+  "durationSeconds": 82,
+  "fixtureSHA256": "3bbc92bad40d005bb97ed3e211f4866ccb67abb976b2eb7fb9933c88ce0f64b7",
+  "versions": {
+    "audiowmark": "audiowmark 0.6.5",
+    "ffmpeg": "ffmpeg version 7.1.5-0+deb13u1 Copyright (c) 2000-2026 the FFmpeg developers",
+    "pulseaudio": "pulseaudio 17.0"
+  },
+  "artifacts": {
+    "A-original.flac": {
+      "sha256": "7bc079acf86f74e43aaf7ef3815d7de14e7bd701cb7a17cceac93bf62d34b5fd",
+      "dBFS": {
+        "mean_volume": -21.4,
+        "max_volume": -5.6
+      }
+    },
+    "B-marcado.flac": {
+      "sha256": "ddf84c687f3a5f8953cb2b93d310fa9d98da31094a67e59c204cea256550689c",
+      "dBFS": {
+        "mean_volume": -21.4,
+        "max_volume": -5.5
+      }
+    },
+    "residual-B-menos-A.flac": {
+      "sha256": "30ecff1247f60bb1e5a6fe6118c66ac5a85aed738deabbb65028c061fdf59e9a",
+      "dBFS": {
+        "mean_volume": -51.2,
+        "max_volume": -34.3
+      }
+    }
+  },
+  "results": [
+    {
+      "case": "PCM marcado, força 10",
+      "expected": "c14a405dcf2540274e6d9af11b68ce92",
+      "outcome": "match",
+      "registered": [
+        "c14a405dcf2540274e6d9af11b68ce92"
+      ],
+      "speed_search": false,
+      "sha256": "8bf087d53ae134a0a1a87edeaa705321d2dce205f1f105fe3f1f63f7529f7e20",
+      "candidates": [
+        "c14a405dcf2540274e6d9af11b68ce92"
+      ],
+      "status": "candidates",
+      "raw": {
+        "length": "1:22",
+        "matches": [
+          {
+            "key": "audiowmark.key",
+            "pos": "0:00",
+            "bits": "c14a405dcf2540274e6d9af11b68ce92",
+            "quality": 1.42411,
+            "error": 0.237974,
+            "rating": 4.20242,
+            "type": "CLIP-B",
+            "speed": 1.0
+          },
+          {
+            "key": "audiowmark.key",
+            "pos": "0:05",
+            "bits": "c14a405dcf2540274e6d9af11b68ce92",
+            "quality": 1.40661,
+            "error": 0.052315,
+            "rating": 4.20242,
+            "type": "A",
+            "speed": 1.0
+          },
+          {
+            "key": "audiowmark.key",
+            "pos": "0:30",
+            "bits": "c14a405dcf2540274e6d9af11b68ce92",
+            "quality": 1.3717,
+            "error": 0.100608,
+            "rating": 4.20242,
+            "type": "CLIP-A",
+            "speed": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "case": "HLS AAC-LC 192 kb/s, cópia 1",
+      "expected": "c14a405dcf2540274e6d9af11b68ce92",
+      "outcome": "match",
+      "registered": [
+        "c14a405dcf2540274e6d9af11b68ce92"
+      ],
+      "speed_search": false,
+      "sha256": "07985af07102c2f35b1b94dda420edbad89f48d49660b8057c29da25b37dbc9b",
+      "candidates": [
+        "c14a405dcf2540274e6d9af11b68ce92"
+      ],
+      "status": "candidates",
+      "raw": {
+        "length": "1:22",
+        "matches": [
+          {
+            "key": "audiowmark.key",
+            "pos": "0:00",
+            "bits": "c14a405dcf2540274e6d9af11b68ce92",
+            "quality": 1.32269,
+            "error": 0.241308,
+            "rating": 3.88792,
+            "type": "CLIP-B",
+            "speed": 1.0
+          },
+          {
+            "key": "audiowmark.key",
+            "pos": "0:05",
+            "bits": "c14a405dcf2540274e6d9af11b68ce92",
+            "quality": 1.29685,
+            "error": 0.057585,
+            "rating": 3.88792,
+            "type": "A",
+            "speed": 1.0
+          },
+          {
+            "key": "audiowmark.key",
+            "pos": "0:30",
+            "bits": "c14a405dcf2540274e6d9af11b68ce92",
+            "quality": 1.26838,
+            "error": 0.116461,
+            "rating": 3.88792,
+            "type": "CLIP-A",
+            "speed": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "case": "HLS AAC-LC 192 kb/s, cópia 2",
+      "expected": "a78067d5521fc6685f737a0a41a4ea45",
+      "outcome": "match",
+      "registered": [
+        "a78067d5521fc6685f737a0a41a4ea45"
+      ],
+      "speed_search": false,
+      "sha256": "c3be06d0ed8eb9289a40a4bf02efcbea16903e47fef1911a10c5814433aa3710",
+      "candidates": [
+        "a78067d5521fc6685f737a0a41a4ea45"
+      ],
+      "status": "candidates",
+      "raw": {
+        "length": "1:22",
+        "matches": [
+          {
+            "key": "audiowmark.key",
+            "pos": "0:00",
+            "bits": "a78067d5521fc6685f737a0a41a4ea45",
+            "quality": 1.33386,
+            "error": 0.243095,
+            "rating": 3.88672,
+            "type": "CLIP-B",
+            "speed": 1.0
+          },
+          {
+            "key": "audiowmark.key",
+            "pos": "0:05",
+            "bits": "a78067d5521fc6685f737a0a41a4ea45",
+            "quality": 1.30164,
+            "error": 0.058122,
+            "rating": 3.88672,
+            "type": "A",
+            "speed": 1.0
+          },
+          {
+            "key": "audiowmark.key",
+            "pos": "0:30",
+            "bits": "a78067d5521fc6685f737a0a41a4ea45",
+            "quality": 1.25122,
+            "error": 0.111129,
+            "rating": 3.88672,
+            "type": "CLIP-A",
+            "speed": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "case": "MP3 96 kb/s",
+      "expected": "c14a405dcf2540274e6d9af11b68ce92",
+      "outcome": "match",
+      "registered": [
+        "c14a405dcf2540274e6d9af11b68ce92"
+      ],
+      "speed_search": false,
+      "sha256": "c3eb98ff137f85e44a5622a7901034f331c4eba287171db575fb35ed828fa862",
+      "candidates": [
+        "c14a405dcf2540274e6d9af11b68ce92"
+      ],
+      "status": "candidates",
+      "raw": {
+        "length": "1:22",
+        "matches": [
+          {
+            "key": "audiowmark.key",
+            "pos": "0:00",
+            "bits": "c14a405dcf2540274e6d9af11b68ce92",
+            "quality": 1.26913,
+            "error": 0.265728,
+            "rating": 3.77611,
+            "type": "CLIP-B",
+            "speed": 1.0
+          },
+          {
+            "key": "audiowmark.key",
+            "pos": "0:05",
+            "bits": "c14a405dcf2540274e6d9af11b68ce92",
+            "quality": 1.2747,
+            "error": 0.069048,
+            "rating": 3.77611,
+            "type": "A",
+            "speed": 1.0
+          },
+          {
+            "key": "audiowmark.key",
+            "pos": "0:30",
+            "bits": "c14a405dcf2540274e6d9af11b68ce92",
+            "quality": 1.23228,
+            "error": 0.127593,
+            "rating": 3.77611,
+            "type": "CLIP-A",
+            "speed": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "case": "MP3 160 kb/s",
+      "expected": "c14a405dcf2540274e6d9af11b68ce92",
+      "outcome": "match",
+      "registered": [
+        "c14a405dcf2540274e6d9af11b68ce92"
+      ],
+      "speed_search": false,
+      "sha256": "86b55ad160dc30b619611d996d1e79cf6c06f98a76529355cd841d855502d5dc",
+      "candidates": [
+        "c14a405dcf2540274e6d9af11b68ce92"
+      ],
+      "status": "candidates",
+      "raw": {
+        "length": "1:22",
+        "matches": [
+          {
+            "key": "audiowmark.key",
+            "pos": "0:00",
+            "bits": "c14a405dcf2540274e6d9af11b68ce92",
+            "quality": 1.32435,
+            "error": 0.250032,
+            "rating": 3.9412,
+            "type": "CLIP-B",
+            "speed": 1.0
+          },
+          {
+            "key": "audiowmark.key",
+            "pos": "0:05",
+            "bits": "c14a405dcf2540274e6d9af11b68ce92",
+            "quality": 1.31664,
+            "error": 0.060235,
+            "rating": 3.9412,
+            "type": "A",
+            "speed": 1.0
+          },
+          {
+            "key": "audiowmark.key",
+            "pos": "0:30",
+            "bits": "c14a405dcf2540274e6d9af11b68ce92",
+            "quality": 1.30021,
+            "error": 0.107896,
+            "rating": 3.9412,
+            "type": "CLIP-A",
+            "speed": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "case": "AAC-LC 96 kb/s",
+      "expected": "c14a405dcf2540274e6d9af11b68ce92",
+      "outcome": "match",
+      "registered": [
+        "c14a405dcf2540274e6d9af11b68ce92"
+      ],
+      "speed_search": false,
+      "sha256": "17924c81de093a53da94f26b37b45f073bad52dddc90b5cfe7781305cd393e3d",
+      "candidates": [
+        "c14a405dcf2540274e6d9af11b68ce92"
+      ],
+      "status": "candidates",
+      "raw": {
+        "length": "1:22",
+        "matches": [
+          {
+            "key": "audiowmark.key",
+            "pos": "0:00",
+            "bits": "c14a405dcf2540274e6d9af11b68ce92",
+            "quality": 1.14521,
+            "error": 0.284946,
+            "rating": 3.33464,
+            "type": "CLIP-B",
+            "speed": 1.0
+          },
+          {
+            "key": "audiowmark.key",
+            "pos": "0:05",
+            "bits": "c14a405dcf2540274e6d9af11b68ce92",
+            "quality": 1.10483,
+            "error": 0.097764,
+            "rating": 3.33464,
+            "type": "A",
+            "speed": 1.0
+          },
+          {
+            "key": "audiowmark.key",
+            "pos": "0:30",
+            "bits": "c14a405dcf2540274e6d9af11b68ce92",
+            "quality": 1.0846,
+            "error": 0.168489,
+            "rating": 3.33464,
+            "type": "CLIP-A",
+            "speed": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "case": "AAC-LC 256 kb/s",
+      "expected": "c14a405dcf2540274e6d9af11b68ce92",
+      "outcome": "match",
+      "registered": [
+        "c14a405dcf2540274e6d9af11b68ce92"
+      ],
+      "speed_search": false,
+      "sha256": "8a75ccb7171e002b94f9029be5ce4e79116c56d20e05a0cb3b92b2613f52bbcf",
+      "candidates": [
+        "c14a405dcf2540274e6d9af11b68ce92"
+      ],
+      "status": "candidates",
+      "raw": {
+        "length": "1:22",
+        "matches": [
+          {
+            "key": "audiowmark.key",
+            "pos": "0:00",
+            "bits": "c14a405dcf2540274e6d9af11b68ce92",
+            "quality": 1.37317,
+            "error": 0.247791,
+            "rating": 4.04587,
+            "type": "CLIP-B",
+            "speed": 1.0
+          },
+          {
+            "key": "audiowmark.key",
+            "pos": "0:05",
+            "bits": "c14a405dcf2540274e6d9af11b68ce92",
+            "quality": 1.35421,
+            "error": 0.05833,
+            "rating": 4.04587,
+            "type": "A",
+            "speed": 1.0
+          },
+          {
+            "key": "audiowmark.key",
+            "pos": "0:30",
+            "bits": "c14a405dcf2540274e6d9af11b68ce92",
+            "quality": 1.3185,
+            "error": 0.10827,
+            "rating": 4.04587,
+            "type": "CLIP-A",
+            "speed": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "case": "Taxa de amostragem 44,1 kHz",
+      "expected": "c14a405dcf2540274e6d9af11b68ce92",
+      "outcome": "match",
+      "registered": [
+        "c14a405dcf2540274e6d9af11b68ce92"
+      ],
+      "speed_search": false,
+      "sha256": "771f039906e1d9cbdb4fe840cc196d876a5de679eb4785d6b06e02a3d7982ac8",
+      "candidates": [
+        "c14a405dcf2540274e6d9af11b68ce92"
+      ],
+      "status": "candidates",
+      "raw": {
+        "length": "1:22",
+        "matches": [
+          {
+            "key": "audiowmark.key",
+            "pos": "0:00",
+            "bits": "c14a405dcf2540274e6d9af11b68ce92",
+            "quality": 1.42405,
+            "error": 0.237999,
+            "rating": 4.2023,
+            "type": "CLIP-B",
+            "speed": 1.0
+          },
+          {
+            "key": "audiowmark.key",
+            "pos": "0:05",
+            "bits": "c14a405dcf2540274e6d9af11b68ce92",
+            "quality": 1.40658,
+            "error": 0.052311,
+            "rating": 4.2023,
+            "type": "A",
+            "speed": 1.0
+          },
+          {
+            "key": "audiowmark.key",
+            "pos": "0:30",
+            "bits": "c14a405dcf2540274e6d9af11b68ce92",
+            "quality": 1.37167,
+            "error": 0.100613,
+            "rating": 4.2023,
+            "type": "CLIP-A",
+            "speed": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "case": "Normalização EBU R128, alvo −16 LUFS",
+      "expected": "c14a405dcf2540274e6d9af11b68ce92",
+      "outcome": "match",
+      "registered": [
+        "c14a405dcf2540274e6d9af11b68ce92"
+      ],
+      "speed_search": false,
+      "sha256": "32de6debda3be1c9e7f2dd0a03c3753d89a6d4d3232343c0a474d659c19f7302",
+      "candidates": [
+        "c14a405dcf2540274e6d9af11b68ce92"
+      ],
+      "status": "candidates",
+      "raw": {
+        "length": "1:22",
+        "matches": [
+          {
+            "key": "audiowmark.key",
+            "pos": "0:00",
+            "bits": "c14a405dcf2540274e6d9af11b68ce92",
+            "quality": 1.51993,
+            "error": 0.237981,
+            "rating": 4.4852,
+            "type": "CLIP-B",
+            "speed": 1.0
+          },
+          {
+            "key": "audiowmark.key",
+            "pos": "0:05",
+            "bits": "c14a405dcf2540274e6d9af11b68ce92",
+            "quality": 1.50172,
+            "error": 0.052316,
+            "rating": 4.4852,
+            "type": "A",
+            "speed": 1.0
+          },
+          {
+            "key": "audiowmark.key",
+            "pos": "0:30",
+            "bits": "c14a405dcf2540274e6d9af11b68ce92",
+            "quality": 1.46355,
+            "error": 0.100611,
+            "rating": 4.4852,
+            "type": "CLIP-A",
+            "speed": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "case": "Mono, média de L/R",
+      "expected": "c14a405dcf2540274e6d9af11b68ce92",
+      "outcome": "match",
+      "registered": [
+        "c14a405dcf2540274e6d9af11b68ce92"
+      ],
+      "speed_search": false,
+      "sha256": "c2edceab9c5d7cf096957d62a82213545e0f6236b8d0423554b7da500493c779",
+      "candidates": [
+        "c14a405dcf2540274e6d9af11b68ce92"
+      ],
+      "status": "candidates",
+      "raw": {
+        "length": "1:22",
+        "matches": [
+          {
+            "key": "audiowmark.key",
+            "pos": "0:00",
+            "bits": "c14a405dcf2540274e6d9af11b68ce92",
+            "quality": 1.25165,
+            "error": 0.296108,
+            "rating": 3.69015,
+            "type": "CLIP-B",
+            "speed": 1.0
+          },
+          {
+            "key": "audiowmark.key",
+            "pos": "0:05",
+            "bits": "c14a405dcf2540274e6d9af11b68ce92",
+            "quality": 1.24164,
+            "error": 0.110141,
+            "rating": 3.69015,
+            "type": "A",
+            "speed": 1.0
+          },
+          {
+            "key": "audiowmark.key",
+            "pos": "0:30",
+            "bits": "c14a405dcf2540274e6d9af11b68ce92",
+            "quality": 1.19686,
+            "error": 0.190209,
+            "rating": 3.69015,
+            "type": "CLIP-A",
+            "speed": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "case": "Recorte 12–72 s (60 s)",
+      "expected": "c14a405dcf2540274e6d9af11b68ce92",
+      "outcome": "match",
+      "registered": [
+        "c14a405dcf2540274e6d9af11b68ce92"
+      ],
+      "speed_search": false,
+      "sha256": "a538cdcb806ee4ae044e7e045ed94ac66fc2834428df39ca992d2af2a6b935b0",
+      "candidates": [
+        "c14a405dcf2540274e6d9af11b68ce92"
+      ],
+      "status": "candidates",
+      "raw": {
+        "length": "1:00",
+        "matches": [
+          {
+            "key": "audiowmark.key",
+            "pos": "0:00",
+            "bits": "c14a405dcf2540274e6d9af11b68ce92",
+            "quality": 1.39603,
+            "error": 0.223792,
+            "rating": 2.78984,
+            "type": "CLIP-A",
+            "speed": 1.0
+          },
+          {
+            "key": "audiowmark.key",
+            "pos": "0:08",
+            "bits": "c14a405dcf2540274e6d9af11b68ce92",
+            "quality": 1.39381,
+            "error": 0.146656,
+            "rating": 2.78984,
+            "type": "CLIP-A",
+            "speed": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "case": "Recorte 20–28 s (8 s)",
+      "expected": "c14a405dcf2540274e6d9af11b68ce92",
+      "outcome": "match",
+      "registered": [
+        "c14a405dcf2540274e6d9af11b68ce92"
+      ],
+      "speed_search": false,
+      "sha256": "a9083d4b461363fcb75d92411968eb3b9e72f33c092e0873940a04f74ba0b4b7",
+      "candidates": [
+        "c14a405dcf2540274e6d9af11b68ce92"
+      ],
+      "status": "candidates",
+      "raw": {
+        "length": "0:08",
+        "matches": [
+          {
+            "key": "audiowmark.key",
+            "pos": "0:00",
+            "bits": "c14a405dcf2540274e6d9af11b68ce92",
+            "quality": 1.45566,
+            "error": 0.61719,
+            "rating": 1.45566,
+            "type": "CLIP-B",
+            "speed": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "case": "Equalizador +4 dB em 2 kHz",
+      "expected": "c14a405dcf2540274e6d9af11b68ce92",
+      "outcome": "match",
+      "registered": [
+        "c14a405dcf2540274e6d9af11b68ce92"
+      ],
+      "speed_search": false,
+      "sha256": "0346b7dbdce5264054fb71c0bf013e1a3ae8c71da4f1a86d06453b493fb2a924",
+      "candidates": [
+        "c14a405dcf2540274e6d9af11b68ce92"
+      ],
+      "status": "candidates",
+      "raw": {
+        "length": "1:22",
+        "matches": [
+          {
+            "key": "audiowmark.key",
+            "pos": "0:00",
+            "bits": "c14a405dcf2540274e6d9af11b68ce92",
+            "quality": 1.48397,
+            "error": 0.237665,
+            "rating": 4.37827,
+            "type": "CLIP-B",
+            "speed": 1.0
+          },
+          {
+            "key": "audiowmark.key",
+            "pos": "0:05",
+            "bits": "c14a405dcf2540274e6d9af11b68ce92",
+            "quality": 1.4657,
+            "error": 0.052557,
+            "rating": 4.37827,
+            "type": "A",
+            "speed": 1.0
+          },
+          {
+            "key": "audiowmark.key",
+            "pos": "0:30",
+            "bits": "c14a405dcf2540274e6d9af11b68ce92",
+            "quality": 1.42859,
+            "error": 0.100696,
+            "rating": 4.37827,
+            "type": "CLIP-A",
+            "speed": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "case": "Velocidade +3%, busca comum",
+      "expected": "c14a405dcf2540274e6d9af11b68ce92",
+      "outcome": "unmatched",
+      "registered": [],
+      "speed_search": false,
+      "sha256": "a78127897271eff9e7f045ae609109c6399e7ae1de4139fd32024b96c52da561",
+      "candidates": [],
+      "status": "no_mark",
+      "raw": {
+        "length": "1:20",
+        "matches": []
+      }
+    },
+    {
+      "case": "Velocidade +3%, busca de velocidade",
+      "expected": "c14a405dcf2540274e6d9af11b68ce92",
+      "outcome": "match",
+      "registered": [
+        "c14a405dcf2540274e6d9af11b68ce92"
+      ],
+      "speed_search": true,
+      "sha256": "a78127897271eff9e7f045ae609109c6399e7ae1de4139fd32024b96c52da561",
+      "candidates": [
+        "c14a405dcf2540274e6d9af11b68ce92"
+      ],
+      "status": "candidates",
+      "raw": {
+        "length": "1:20",
+        "matches": [
+          {
+            "key": "audiowmark.key",
+            "pos": "0:00",
+            "bits": "c14a405dcf2540274e6d9af11b68ce92",
+            "quality": 1.42517,
+            "error": 0.237429,
+            "rating": 4.20268,
+            "type": "CLIP-B-SPEED",
+            "speed": 1.030004
+          },
+          {
+            "key": "audiowmark.key",
+            "pos": "0:05",
+            "bits": "c14a405dcf2540274e6d9af11b68ce92",
+            "quality": 1.40589,
+            "error": 0.052267,
+            "rating": 4.20268,
+            "type": "A-SPEED",
+            "speed": 1.030004
+          },
+          {
+            "key": "audiowmark.key",
+            "pos": "0:29",
+            "bits": "c14a405dcf2540274e6d9af11b68ce92",
+            "quality": 1.37162,
+            "error": 0.100686,
+            "rating": 4.20268,
+            "type": "CLIP-A-SPEED",
+            "speed": 1.030004
+          }
+        ]
+      }
+    },
+    {
+      "case": "Força 5, AAC-LC 192 kb/s",
+      "expected": "c14a405dcf2540274e6d9af11b68ce92",
+      "outcome": "match",
+      "registered": [
+        "c14a405dcf2540274e6d9af11b68ce92"
+      ],
+      "speed_search": false,
+      "sha256": "b24f8a225f2e8c26ad18defd6a6ad022c6b621441e7ec22b76fdab843d3e555a",
+      "candidates": [
+        "c14a405dcf2540274e6d9af11b68ce92"
+      ],
+      "status": "candidates",
+      "raw": {
+        "length": "1:22",
+        "matches": [
+          {
+            "key": "audiowmark.key",
+            "pos": "0:00",
+            "bits": "c14a405dcf2540274e6d9af11b68ce92",
+            "quality": 0.64754,
+            "error": 0.377698,
+            "rating": 1.88958,
+            "type": "CLIP-B",
+            "speed": 1.0
+          },
+          {
+            "key": "audiowmark.key",
+            "pos": "0:05",
+            "bits": "c14a405dcf2540274e6d9af11b68ce92",
+            "quality": 0.63157,
+            "error": 0.179017,
+            "rating": 1.88958,
+            "type": "A",
+            "speed": 1.0
+          },
+          {
+            "key": "audiowmark.key",
+            "pos": "0:30",
+            "bits": "c14a405dcf2540274e6d9af11b68ce92",
+            "quality": 0.61046,
+            "error": 0.271209,
+            "rating": 1.88958,
+            "type": "CLIP-A",
+            "speed": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "case": "Força 15, AAC-LC 192 kb/s",
+      "expected": "c14a405dcf2540274e6d9af11b68ce92",
+      "outcome": "match",
+      "registered": [
+        "c14a405dcf2540274e6d9af11b68ce92"
+      ],
+      "speed_search": false,
+      "sha256": "d511314f0d303bee820f6455a56d80380b6a67203fc088fe6967f4e05b7e6ac4",
+      "candidates": [
+        "c14a405dcf2540274e6d9af11b68ce92"
+      ],
+      "status": "candidates",
+      "raw": {
+        "length": "1:22",
+        "matches": [
+          {
+            "key": "audiowmark.key",
+            "pos": "0:00",
+            "bits": "c14a405dcf2540274e6d9af11b68ce92",
+            "quality": 1.97677,
+            "error": 0.198028,
+            "rating": 5.83747,
+            "type": "CLIP-B",
+            "speed": 1.0
+          },
+          {
+            "key": "audiowmark.key",
+            "pos": "0:05",
+            "bits": "c14a405dcf2540274e6d9af11b68ce92",
+            "quality": 1.94816,
+            "error": 0.028743,
+            "rating": 5.83747,
+            "type": "A",
+            "speed": 1.0
+          },
+          {
+            "key": "audiowmark.key",
+            "pos": "0:30",
+            "bits": "c14a405dcf2540274e6d9af11b68ce92",
+            "quality": 1.91254,
+            "error": 0.060969,
+            "rating": 5.83747,
+            "type": "CLIP-A",
+            "speed": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "case": "Controle sem marca, áudio A",
+      "expected": null,
+      "outcome": "no_registered_match",
+      "registered": [],
+      "speed_search": false,
+      "sha256": "3bbc92bad40d005bb97ed3e211f4866ccb67abb976b2eb7fb9933c88ce0f64b7",
+      "candidates": [],
+      "status": "no_mark",
+      "raw": {
+        "length": "1:22",
+        "matches": []
+      }
+    },
+    {
+      "case": "Controle sem marca, áudio B",
+      "expected": null,
+      "outcome": "no_registered_match",
+      "registered": [],
+      "speed_search": false,
+      "sha256": "b28467bf2c598725689b7e0dc425429506f73f5590c9011dac95e01fd1e3f532",
+      "candidates": [],
+      "status": "no_mark",
+      "raw": {
+        "length": "1:22",
+        "matches": []
+      }
+    },
+    {
+      "case": "Controle sem marca, áudio B em AAC 96 kb/s",
+      "expected": null,
+      "outcome": "no_registered_match",
+      "registered": [],
+      "speed_search": false,
+      "sha256": "b521cb0aca724aaa106275b58e5f5dc9409f7fa2b11e92cd66580b098834fc0e",
+      "candidates": [],
+      "status": "no_mark",
+      "raw": {
+        "length": "1:22",
+        "matches": []
+      }
+    },
+    {
+      "case": "Captura digital do HLS, monitor PulseAudio 48 kHz/16 bits",
+      "expected": "c14a405dcf2540274e6d9af11b68ce92",
+      "outcome": "match",
+      "registered": [
+        "c14a405dcf2540274e6d9af11b68ce92"
+      ],
+      "speed_search": false,
+      "sha256": "d6f41bf8c9d3b4bff4c7f79ea04a61144eb229d4941fec7a54795c66c2f3aa6b",
+      "candidates": [
+        "c14a405dcf2540274e6d9af11b68ce92"
+      ],
+      "status": "candidates",
+      "raw": {
+        "length": "1:23",
+        "matches": [
+          {
+            "key": "audiowmark.key",
+            "pos": "0:00",
+            "bits": "c14a405dcf2540274e6d9af11b68ce92",
+            "quality": 1.32236,
+            "error": 0.241304,
+            "rating": 3.88911,
+            "type": "CLIP-B",
+            "speed": 1.0
+          },
+          {
+            "key": "audiowmark.key",
+            "pos": "0:05",
+            "bits": "c14a405dcf2540274e6d9af11b68ce92",
+            "quality": 1.29634,
+            "error": 0.057444,
+            "rating": 3.88911,
+            "type": "A",
+            "speed": 1.0
+          },
+          {
+            "key": "audiowmark.key",
+            "pos": "0:30",
+            "bits": "c14a405dcf2540274e6d9af11b68ce92",
+            "quality": 1.27042,
+            "error": 0.116657,
+            "rating": 3.88911,
+            "type": "CLIP-A",
+            "speed": 1.0
+          }
+        ]
+      }
+    }
+  ]
+}

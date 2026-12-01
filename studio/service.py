@@ -1,0 +1,320 @@
+import datetime as dt
+import hashlib
+import json
+from pathlib import Path
+import re
+import shutil
+import threading
+
+from .cloud import Cloud, Offline
+from .store import Invalid, Store, now, uid
+
+
+AUDIO_TYPES = {".wav", ".flac", ".mp3", ".aif", ".aiff", ".ogg", ".opus", ".m4a", ".aac"}
+
+
+def field(data, key, limit=180, optional=False):
+    value = data.get(key, "")
+    if not isinstance(value, str) or len(value.strip()) > limit or (not optional and not value.strip()):
+        raise Invalid("Revise os campos obrigatórios e o tamanho dos textos.")
+    return value.strip()
+
+
+def count(data, key, low, high, optional=False):
+    value = data.get(key)
+    if optional and (value == "" or value is None):
+        return None
+    if isinstance(value, bool) or not re.fullmatch(r"[0-9]{1,8}", str(value)) or not low <= int(value) <= high:
+        raise Invalid(f"O campo {key} aceita valores de {low} a {high}.")
+    return int(value)
+
+
+def choices(data, key, optional=False):
+    values = data.get(key, [])
+    if (not isinstance(values, list) or len(values) > 100 or (not optional and not values)
+            or any(not isinstance(i, str) or len(i) != 36 for i in values)):
+        raise Invalid("Selecione itens válidos na biblioteca.")
+    return list(dict.fromkeys(values))
+
+
+def email_address(data):
+    email = field(data, "email", 254, True)
+    if email and not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email):
+        raise Invalid("Informe um e-mail válido.")
+    return email
+
+
+class Media:
+    def __getattr__(self, name):
+        from audio import pipeline
+        return getattr(pipeline, name)
+
+
+class Studio:
+    def __init__(self, home, cloud=None, media=None):
+        self.store = Store(home)
+        self.cloud = cloud or Cloud()
+        self.media = media or Media()
+        self.lock = threading.RLock()
+
+    def state(self):
+        s = self.store
+        return {
+            "settings": {r["key"]:r["value"] for r in s.rows("SELECT * FROM settings")},
+            "demos": s.rows("SELECT * FROM demos ORDER BY created DESC, rowid DESC"),
+            "versions": s.rows("SELECT id,demo_id,label,created,duration,sha256 FROM versions ORDER BY created DESC, rowid DESC"),
+            "playlists": s.rows("SELECT * FROM playlists ORDER BY title"),
+            "playlistItems": s.rows("SELECT * FROM playlist_items ORDER BY position"),
+            "recipients": s.rows("SELECT * FROM recipients ORDER BY name"),
+            "shares": s.rows("SELECT * FROM shares ORDER BY created DESC, rowid DESC"),
+            "history": s.rows("SELECT * FROM history ORDER BY id DESC LIMIT 200"),
+        }
+
+    def import_audio(self, source, data):
+        label = field(data, "label", 80)
+        demo = data.get("demo_id") or None
+        if demo:
+            self.store.one("SELECT id FROM demos WHERE id=? AND archived=0", (demo,))
+        else:
+            title = field(data, "title")
+            description = field(data, "description", 1500, True)
+        info = self.media.inspect_audio(source)
+        version = uid()
+        dest = self.store.home / "originals" / (version + source.suffix)
+        with self.lock:
+            try:
+                with self.store.connect() as db:
+                    if not demo:
+                        demo = uid()
+                        db.execute("INSERT INTO demos(id,title,description,created) VALUES(?,?,?,?)", (demo,title,description,now()))
+                    elif not db.execute("SELECT 1 FROM demos WHERE id=? AND archived=0", (demo,)).fetchone():
+                        raise Invalid("A demo está arquivada.")
+                    db.execute("INSERT INTO versions VALUES(?,?,?,?,?,?,?,?)",
+                               (version,demo,label,now(),source.suffix,info["duration"],info["sha256"],json.dumps(info["peaks"])))
+                    source.rename(dest)
+                    self.store.log(db, "Versão importada", version)
+            except Exception:
+                dest.unlink(missing_ok=True)
+                raise
+        return {"id": version}
+
+    def demo_action(self, data):
+        ident = field(data, "id")
+        demo = self.store.one("SELECT * FROM demos WHERE id=?", (ident,))
+        with self.lock, self.store.connect() as db:
+            if data.get("action") == "delete":
+                if db.execute("""SELECT 1 FROM share_tracks t JOIN versions v ON t.version_id=v.id
+                               WHERE v.demo_id=?""",(ident,)).fetchone():
+                    raise Invalid("Esta demo tem compartilhamentos vinculados. Use Arquivar para preservar o rastreamento.")
+                paths = [self.store.home / "originals" / (r["id"] + r["suffix"]) for r in db.execute(
+                    "SELECT id,suffix FROM versions WHERE demo_id=?", (ident,))]
+                db.execute("DELETE FROM demos WHERE id=?", (ident,))
+                self.store.log(db, "Demo excluída", ident)
+                db.commit()
+                for path in paths:
+                    path.unlink(missing_ok=True)
+                    (self.store.home / "previews" / (path.stem + ".mp3")).unlink(missing_ok=True)
+            elif data.get("action") == "archive":
+                db.execute("UPDATE demos SET archived=? WHERE id=?", (int(not demo["archived"]),ident))
+                self.store.log(db, "Demo restaurada" if demo["archived"] else "Demo arquivada", ident)
+            else:
+                raise Invalid("Ação desconhecida.")
+        return {}
+
+    def recipient(self, data):
+        name, email, ident = field(data,"name"), email_address(data), uid()
+        with self.lock, self.store.connect() as db:
+            db.execute("INSERT INTO recipients(id,name,email) VALUES(?,?,?)", (ident,name,email))
+            self.store.log(db, "Destinatário adicionado", ident)
+        return {"id": ident}
+
+    def playlist(self, data):
+        title, items = field(data,"title"), choices(data,"items")
+        ident = data.get("id") or uid()
+        with self.lock, self.store.connect() as db:
+            if data.get("id"):
+                self.store.one("SELECT id FROM playlists WHERE id=?", (ident,))
+                db.execute("UPDATE playlists SET title=? WHERE id=?", (title,ident))
+                db.execute("DELETE FROM playlist_items WHERE playlist_id=?", (ident,))
+            else:
+                db.execute("INSERT INTO playlists(id,title) VALUES(?,?)", (ident,title))
+            for pos, demo in enumerate(items):
+                if not db.execute("SELECT id FROM demos WHERE id=? AND archived=0",(demo,)).fetchone():
+                    raise Invalid("Selecione demos ativas.")
+                db.execute("INSERT INTO playlist_items VALUES(?,?,?)",(ident,demo,pos))
+            self.store.log(db, "Playlist salva", ident)
+        return {"id": ident}
+
+    def share(self, data):
+        recipient = self.store.one("SELECT * FROM recipients WHERE id=?", (field(data,"recipient"),))
+        mode = field(data,"mode")
+        if mode not in {"link","code","email"} or (mode == "email" and not recipient["email"]):
+            raise Invalid("A modalidade precisa de um destinatário compatível.")
+        expires = field(data,"expiresAt",40,True) or None
+        if expires:
+            try:
+                end = dt.datetime.fromisoformat(expires.replace("Z","+00:00"))
+                if not end.tzinfo or end <= dt.datetime.now(dt.timezone.utc):
+                    raise ValueError
+                expires = end.astimezone(dt.timezone.utc).isoformat(timespec="milliseconds").replace("+00:00","Z")
+            except ValueError:
+                raise Invalid("Informe uma expiração futura com fuso horário.") from None
+        limit = count(data,"maxPlays",1,10000,True)
+        sessions = count(data,"maxSessions",1,10)
+        minutes = count(data,"sessionMinutes",1,1440)
+        seek = data.get("allowSeek", True)
+        if not isinstance(seek,bool):
+            raise Invalid("Opção de busca inválida.")
+        versions = choices(data, "versions", True)
+        for playlist in choices(data, "playlists", True):
+            self.store.one("SELECT id FROM playlists WHERE id=?", (playlist,))
+            versions.extend(row["id"] for row in self.store.rows("""SELECT
+                (SELECT v.id FROM versions v WHERE v.demo_id=d.id ORDER BY created DESC,rowid DESC LIMIT 1) AS id
+                FROM playlist_items p JOIN demos d ON d.id=p.demo_id
+                WHERE p.playlist_id=? AND d.archived=0 ORDER BY position""",(playlist,)))
+        versions = list(dict.fromkeys(versions))
+        if not 1 <= len(versions) <= 20:
+            raise Invalid("Escolha de 1 a 20 versões por compartilhamento.")
+        share_id = uid()
+        with self.lock, self.store.connect() as db:
+            db.execute("""INSERT INTO shares(id,recipient_id,recipient,email,mode,expires_at,max_plays,
+                max_sessions,session_minutes,allow_seek,created) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+                (share_id,recipient["id"],recipient["name"],recipient["email"] if mode == "email" else "",
+                 mode,expires,limit,sessions,minutes,int(seek),now()))
+            for pos, version in enumerate(versions):
+                if not db.execute("""SELECT v.id FROM versions v JOIN demos d ON d.id=v.demo_id
+                                    WHERE v.id=? AND d.archived=0""",(version,)).fetchone():
+                    raise Invalid("Uma das versões selecionadas está indisponível.")
+                db.execute("INSERT INTO share_tracks(share_id,version_id,position) VALUES(?,?,?)",(share_id,version,pos))
+            self.store.log(db, "Rascunho criado", share_id)
+        return {"id": share_id}
+
+    def settings(self, data):
+        brand, retention = field(data,"brand",80), count(data,"retention",1,365)
+        with self.lock, self.store.connect() as db:
+            db.executemany("UPDATE settings SET value=? WHERE key=?", [(brand,"brand"),(str(retention),"retention")])
+            self.store.log(db, "Configurações atualizadas")
+        return {}
+
+    def _share(self, ident):
+        return self.store.one("SELECT * FROM shares WHERE id=?", (ident,))
+
+    def publish(self, data):
+        ident = field(data,"id")
+        with self.lock:
+            share = self._share(ident)
+            if share["status"] == "active":
+                return self.link(data)
+            if share["status"] != "draft":
+                raise Invalid("O compartilhamento foi revogado.")
+            code = data.get("code", "")
+            if share["mode"] == "code" and (not isinstance(code,str) or not 6 <= len(code) <= 64 or code != code.strip()):
+                raise Invalid("Informe o código de acesso, de 6 a 64 caracteres, sem espaços nas extremidades.")
+            tracks = self.store.rows("""SELECT v.*,d.title,d.description FROM versions v JOIN demos d ON d.id=v.demo_id
+                        JOIN share_tracks t ON t.version_id=v.id WHERE t.share_id=? ORDER BY t.position""",(ident,))
+            root = self.store.home / "packages" / ident
+            root.mkdir(parents=True,exist_ok=True,mode=0o700)
+            key_dir = self.store.home / "keys"
+            self.media.initialize_keys(key_dir)
+            metadata = []
+            files = []
+            for track in tracks:
+                dest = root / track["id"]
+                receipt = root / (track["id"] + ".json")
+                if receipt.exists() and dest.is_dir():
+                    media = json.loads(receipt.read_text(encoding="utf8"))
+                else:
+                    if dest.exists():
+                        shutil.rmtree(dest)
+                    audio = self.store.home / "originals" / (track["id"] + track["suffix"])
+                    with audio.open("rb") as original:
+                        if hashlib.file_digest(original, "sha256").hexdigest() != track["sha256"]:
+                            raise Invalid("O original diverge do SHA-256 da importação. Restaure uma cópia íntegra.")
+                    media = self.media.render(audio,dest,key_dir,track["id"],ident)
+                    temporary = receipt.with_suffix(".tmp")
+                    temporary.write_text(json.dumps(media), encoding="utf8")
+                    temporary.replace(receipt)
+                segments = media["segments"]
+                if (media["manifest"] != "index.m3u8" or not segments or
+                        segments != [f"seg{i:05d}.ts" for i in range(len(segments))] or
+                        not re.fullmatch("[0-9a-f]{32}",media["payload"])):
+                    raise Invalid("O pacote de áudio não corresponde ao formato de distribuição.")
+                metadata.append(dict(id=track["id"],title=track["title"],description=track["description"],
+                    version=track["label"],duration=media["duration"],peaks=json.loads(track["peaks"]),
+                    watermark=media["payload"],segments=len(segments)))
+                names = [*segments, media["manifest"]]
+                hashes = media.get("hashes", {})
+                if set(hashes) != set(names):
+                    raise Invalid("O pacote local precisa de comprovantes de integridade. Revogue este rascunho e crie outro.")
+                files.extend((track["id"], dest / name, hashes[name]) for name in names)
+            with self.store.connect() as db:
+                db.executemany("UPDATE share_tracks SET watermark=? WHERE version_id=? AND share_id=?",
+                               [(t["watermark"],t["id"],ident) for t in metadata])
+            request = dict(id=ident,token=self.store.token(ident),recipient=share["recipient"],mode=share["mode"],
+                expiresAt=share["expires_at"],maxPlays=share["max_plays"],maxSessions=share["max_sessions"],
+                sessionMinutes=share["session_minutes"],allowSeek=bool(share["allow_seek"]),tracks=metadata)
+            if share["mode"] == "email":
+                request["email"] = share["email"]
+            if share["mode"] == "code":
+                request["code"] = code
+            self.cloud.call("POST","shares",request)
+            for track_id,path,expected_hash in files:
+                with path.open("rb") as stream:
+                    if hashlib.file_digest(stream, "sha256").hexdigest() != expected_hash:
+                        raise Invalid("O pacote mudou após a validação da marca. Revogue este rascunho e crie outro.")
+                    stream.seek(0)
+                    self.cloud.call("PUT",f"shares/{ident}/tracks/{track_id}/objects/{path.name}",file=stream)
+            self.cloud.call("POST",f"shares/{ident}/publish",{})
+            with self.store.connect() as db:
+                db.execute("UPDATE shares SET status='active' WHERE id=?", (ident,))
+                self.store.log(db, "Compartilhamento publicado", ident)
+            shutil.rmtree(root, ignore_errors=True)
+            return self.link(data)
+
+    def link(self, data):
+        share = self._share(field(data,"id"))
+        if share["status"] != "active":
+            raise Invalid("O link está disponível após a publicação.")
+        return {"url": self.cloud.listener + "/listen/" + share["id"] + "#" + self.store.token(share["id"])}
+
+    def revoke(self, data):
+        with self.lock, self.store.connect() as db:
+            share = self._share(field(data,"id"))
+            if share["status"] == "revoked":
+                return {}
+            try:
+                confirmation = self.cloud.call("POST","shares/" + share["id"] + "/revoke",{})
+                if confirmation.get("revoked") is not True:
+                    raise Offline("A distribuição não confirmou a revogação.")
+            except Offline as exc:
+                if share["status"] != "draft" or exc.status != 404:
+                    raise
+            db.execute("UPDATE shares SET status='revoked' WHERE id=?", (share["id"],))
+            self.store.log(db, "Compartilhamento revogado", share["id"])
+            shutil.rmtree(self.store.home / "packages" / share["id"],ignore_errors=True)
+        return {}
+
+    def events(self, data):
+        share = self._share(field(data,"id"))
+        before = count(data, "before", 1, 99999999, True)
+        query = "?before=" + str(before) if before else ""
+        return self.cloud.call("GET","shares/" + share["id"] + "/events" + query)
+
+    def investigate(self, source, speed):
+        report = self.media.detect(source,self.store.home / "keys",speed=speed)
+        candidates = list(dict.fromkeys(report["candidates"]))
+        matches = []
+        for candidate in candidates:
+            matches.extend(self.store.rows("""SELECT s.id AS share_id,s.recipient,s.mode,s.created,v.label,
+                d.title,t.watermark FROM share_tracks t JOIN shares s ON s.id=t.share_id
+                JOIN versions v ON v.id=t.version_id JOIN demos d ON d.id=v.demo_id WHERE t.watermark=?""",(candidate,)))
+        status = "match" if len(matches) == 1 and report["status"] == "candidates" else (
+            "no_mark" if not candidates and report["status"] == "no_mark" else "inconclusive")
+        for match in matches:
+            try:
+                match["events"] = self.events({"id":match["share_id"]}).get("events",[])
+            except (Offline,OSError):
+                match["events"] = None
+        with self.store.connect() as db:
+            self.store.log(db, "Análise forense", report["sha256"])
+        return {"status":status,"sha256":report["sha256"],"raw":report["raw"],"matches":matches,"candidates":candidates}

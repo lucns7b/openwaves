@@ -1,0 +1,12 @@
+PRAGMA foreign_keys=ON;
+CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+INSERT OR IGNORE INTO settings VALUES ('workspace','sunse7'),('brand','SUNSE7'),('retention','90');
+CREATE TABLE IF NOT EXISTS demos(id TEXT PRIMARY KEY,workspace TEXT NOT NULL DEFAULT 'sunse7',title TEXT NOT NULL,description TEXT NOT NULL,created TEXT NOT NULL,archived INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS versions(id TEXT PRIMARY KEY,demo_id TEXT NOT NULL REFERENCES demos(id) ON DELETE CASCADE,label TEXT NOT NULL,created TEXT NOT NULL,suffix TEXT NOT NULL,duration REAL NOT NULL,sha256 TEXT NOT NULL,peaks TEXT NOT NULL,UNIQUE(demo_id,label));
+CREATE TABLE IF NOT EXISTS playlists(id TEXT PRIMARY KEY,workspace TEXT NOT NULL DEFAULT 'sunse7',title TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS playlist_items(playlist_id TEXT REFERENCES playlists(id) ON DELETE CASCADE,demo_id TEXT REFERENCES demos(id) ON DELETE CASCADE,position INTEGER NOT NULL,PRIMARY KEY(playlist_id,demo_id));
+CREATE TABLE IF NOT EXISTS recipients(id TEXT PRIMARY KEY,workspace TEXT NOT NULL DEFAULT 'sunse7',name TEXT NOT NULL,email TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS shares(id TEXT PRIMARY KEY,workspace TEXT NOT NULL DEFAULT 'sunse7',recipient_id TEXT NOT NULL REFERENCES recipients(id),recipient TEXT NOT NULL,email TEXT NOT NULL,mode TEXT NOT NULL,expires_at TEXT,max_plays INTEGER,max_sessions INTEGER NOT NULL,session_minutes INTEGER NOT NULL,allow_seek INTEGER NOT NULL,created TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'draft');
+CREATE TABLE IF NOT EXISTS share_tracks(share_id TEXT REFERENCES shares(id),version_id TEXT REFERENCES versions(id),position INTEGER NOT NULL,watermark TEXT UNIQUE,PRIMARY KEY(share_id,version_id));
+CREATE TABLE IF NOT EXISTS history(id INTEGER PRIMARY KEY,action TEXT NOT NULL,resource TEXT NOT NULL,created TEXT NOT NULL);
+PRAGMA user_version=1;

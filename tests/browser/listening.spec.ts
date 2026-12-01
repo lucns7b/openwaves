@@ -1,0 +1,185 @@
+import { execFileSync, spawnSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { expect, test } from '@playwright/test'
+
+const studioURL = process.env.OPENWAVES_STUDIO_URL || 'http://localhost:8765'
+
+function compose(...args: string[]) {
+  const wsl = process.platform === 'win32' && spawnSync('docker', ['version'], { stdio: 'ignore', timeout: 5000 }).status !== 0
+  return execFileSync(wsl ? 'wsl' : 'docker', [...(wsl ? ['--','docker'] : []), 'compose', ...args], {
+    maxBuffer: 35*1024*1024, windowsHide: true, timeout:30000, stdio: ['ignore','pipe','pipe'],
+  })
+}
+
+test('publicação marcada, acesso com código, reprodução e retomada sem consumo duplicado', async ({ page }) => {
+  test.setTimeout(150_000)
+  const label = 'Faixa sintética '+randomUUID().slice(0,8)
+  const login = compose('exec','-T','studio','cat','/data/admin-login.txt').toString().trim()
+  const audio = compose('exec','-T','studio','python3','-c', [
+    'from pathlib import Path',
+    'from audio.synthetic import synthesize',
+    'import sys, tempfile',
+    'with tempfile.TemporaryDirectory() as folder:',
+    '    path=Path(folder)/"synthetic.wav"',
+    '    synthesize(path)',
+    '    sys.stdout.buffer.write(path.read_bytes())',
+  ].join('\n'))
+
+  await page.goto(studioURL)
+  await page.getByLabel('Credencial do estúdio').fill(login)
+  await page.getByRole('button',{name:'Entrar',exact:true}).click()
+  await page.getByRole('button',{name:'Importar demo'}).click()
+  await page.getByLabel('Título',{exact:true}).fill(label)
+  await page.locator('[name=label]').fill('v1')
+  await page.locator('input[type=file]').setInputFiles({name:'synthetic.wav',mimeType:'audio/wav',buffer:audio})
+  await page.locator('dialog button.primary').click()
+  const title = page.getByRole('button',{name:label,exact:true})
+  await expect(title).toBeVisible({timeout:25000})
+  await expect(page.locator('#listen-title')).toHaveText(label)
+  await title.click()
+  await expect.poll(()=>page.locator('#listen audio').evaluate(a=>(a as HTMLAudioElement).currentTime),{timeout:15000}).toBeGreaterThan(0)
+  const previewPath = await page.locator('#listen audio').getAttribute('src')
+  const range = await page.request.get(studioURL+previewPath,{headers:{Range:'bytes=0-7'}})
+  expect(range.status()).toBe(206)
+  expect((await range.body()).length).toBe(8)
+  const anonymous = await page.context().browser()!.newContext()
+  try {expect((await anonymous.request.get(studioURL+previewPath)).status()).toBe(401)}
+  finally {await anonymous.close()}
+  await page.getByRole('button',{name:'Fechar player'}).click()
+
+  await page.getByRole('button',{name:'Destinatários',exact:true}).click()
+  await page.getByRole('button',{name:'Adicionar destinatário'}).click()
+  const recipient='Teste '+label.slice(-8)
+  await page.getByLabel('Nome').fill(recipient)
+  await page.locator('dialog button.primary').click()
+  await expect(page.getByText(recipient,{exact:true})).toBeVisible()
+
+  await page.getByRole('button',{name:'Demos',exact:true}).click()
+  await page.locator('.demo-row').filter({hasText:label}).getByRole('button',{name:'Compartilhar'}).click()
+  await page.getByRole('button',{name:'Destinatário',exact:true}).click()
+  await page.getByRole('option',{name:recipient,exact:true}).click()
+  await page.getByRole('button',{name:'Modalidade',exact:true}).focus()
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('button',{name:'Modalidade',exact:true})).toHaveText('Link e código')
+  await expect(page.getByLabel(label+' · v1',{exact:true})).toBeChecked()
+  await page.getByText('Ajustar validade e limites',{exact:true}).click()
+  await page.locator('[name=maxPlays]').fill('1')
+  await page.getByRole('button',{name:'Continuar'}).click()
+  const accessCode=randomUUID()
+  await page.getByLabel('Código a fornecer ao destinatário').fill(accessCode)
+  await page.getByRole('button',{name:'Marcar, validar e publicar'}).click()
+  await expect(page.locator('#share-url')).toBeVisible({timeout:45000})
+  const invite = await page.locator('#share-url').inputValue()
+  const guest = await page.context().newPage()
+  const listener = new URL(invite)
+  await guest.goto(listener.href)
+  await expect(guest.getByText('Código de acesso',{exact:true}).first()).toBeVisible()
+  await guest.getByLabel('Código de acesso').fill(accessCode)
+  await guest.getByRole('button',{name:'Entrar na sala'}).click()
+  await expect(guest.getByRole('heading',{name:label,exact:true})).toBeVisible()
+  expect(await guest.evaluate(()=>location.hash)).toBe('')
+  await expect(guest.locator('.details')).toContainText('Reproduções disponíveis1')
+  const [segment] = await Promise.all([
+    guest.waitForResponse(r=>/\/seg00000\.ts$/.test(r.url()) && r.ok(),{timeout:22000}),
+    guest.getByRole('button',{name:'Reproduzir',exact:true}).click(),
+  ])
+  await expect.poll(()=>guest.locator('audio').evaluate(a=>(a as HTMLAudioElement).currentTime)).toBeGreaterThan(0)
+  await expect(guest.locator('.details')).toContainText('Reproduções disponíveis0')
+  await guest.getByRole('button',{name:'Pausar',exact:true}).click()
+  await guest.reload()
+  await guest.getByRole('button',{name:'Reproduzir',exact:true}).click()
+  await expect.poll(()=>guest.locator('audio').evaluate(a=>(a as HTMLAudioElement).currentTime)).toBeGreaterThan(0)
+  await expect(guest.locator('.details')).toContainText('Reproduções disponíveis0')
+
+  await page.getByRole('button',{name:'Fechar',exact:true}).click()
+  const evidence = compose('exec','-T','studio','python3','-c', [
+    'from pathlib import Path',
+    'from audio.pipeline import ENGINE, decode, payload_id',
+    'from studio.store import Store',
+    'import sys, tempfile',
+    'home = Path("/data")',
+    'share = sys.argv[1]',
+    'version = Store(home).one("SELECT v.id, v.suffix FROM versions v JOIN share_tracks t ON t.version_id=v.id WHERE t.share_id=?", (share,))',
+    'with tempfile.TemporaryDirectory() as folder:',
+    '    pcm, marked = Path(folder)/"pcm.wav", Path(folder)/"marked.wav"',
+    '    keys = home/"keys"',
+    '    decode(home/"originals"/(version["id"]+version["suffix"]), pcm)',
+    '    ENGINE.embed(pcm, marked, keys/"audiowmark.key", payload_id(keys, version["id"], share), 10)',
+    '    sys.stdout.buffer.write(marked.read_bytes())',
+  ].join('\n'),listener.pathname.split('/').at(-1)!)
+  await page.getByRole('button',{name:'Rastreamento',exact:true}).click()
+  await page.locator('input[type=file]').setInputFiles({name:'evidence.wav',mimeType:'audio/wav',buffer:evidence})
+  await page.getByRole('button',{name:'Analisar arquivo'}).click()
+  await expect(page.getByText(recipient,{exact:true})).toBeVisible({timeout:25000})
+
+  await page.getByRole('button',{name:'Compartilhamentos',exact:true}).click()
+  await page.locator('.record').filter({hasText:recipient}).getByRole('button',{name:'Gerenciar'}).click()
+  await page.getByRole('button',{name:'Revogar',exact:true}).click()
+  await page.locator('[data-act=do-revoke]').click()
+  await expect.poll(async()=>(await guest.request.get(segment.url())).status()).toBe(403)
+})
+
+test('a sala cabe em uma tela móvel e solicita o link completo',async({page})=>{
+  await page.setViewportSize({width:390,height:844})
+  await page.goto('/')
+  await expect(page.getByRole('heading',{name:'Sala de escuta.'})).toBeVisible()
+  await page.getByLabel('Link do convite').fill('link incompleto')
+  await page.getByRole('button',{name:'Abrir convite'}).click()
+  await expect(page.getByRole('alert')).toContainText('Cole o link completo')
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBe(390)
+})
+
+test('menu do estúdio funciona no celular e acompanha a largura da tela', async ({page}) => {
+  await page.setViewportSize({width:390,height:844})
+  const login = compose('exec','-T','studio','cat','/data/admin-login.txt').toString().trim()
+  await page.goto(studioURL)
+  await page.getByLabel('Credencial do estúdio').fill(login)
+  await page.getByRole('button',{name:'Entrar',exact:true}).click()
+  const trigger = page.getByRole('button',{name:'Menu',exact:true})
+  await trigger.click()
+  const drawer = page.getByRole('dialog',{name:'Menu do estúdio'})
+  await expect(drawer.getByRole('button',{name:'Demos',exact:true})).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(trigger).toBeFocused()
+  await trigger.click()
+  await drawer.getByRole('button',{name:'Histórico',exact:true}).click()
+  await expect(drawer).toBeHidden()
+  await expect(page.getByRole('heading',{name:'Histórico',exact:true})).toBeFocused()
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBe(390)
+  await trigger.click()
+  await page.setViewportSize({width:1100,height:760})
+  await expect(drawer).toBeHidden()
+  await expect(page.getByRole('navigation',{name:'Painel'}).getByRole('button',{name:'Histórico'})).toHaveAttribute('aria-current','page')
+})
+
+test('controles do estúdio usam tema próprio e funcionam com teclado', async ({page}) => {
+  await page.setViewportSize({width:390,height:844})
+  const demo = {id:'demo-test',title:'Demo de interface',archived:0,description:''}
+  const version = {id:'version-test',demo_id:demo.id,label:'v1',duration:84}
+  await page.route('**/api/state',route=>route.fulfill({json:{
+    settings:{brand:'SUNSE7'},csrf:'test',demos:[demo],versions:[version],
+    playlists:[],playlistItems:[],shares:[],history:[],recipients:[{id:'test',name:'Destinatário de interface'}],
+  }}))
+  await page.goto(studioURL)
+  await page.getByRole('button',{name:'Importar demo'}).click()
+  const file = page.locator('input[type=file]')
+  await file.setInputFiles({name:'ensaio.wav',mimeType:'audio/wav',buffer:Buffer.from('fixture')})
+  await expect(page.locator('.file-name')).toHaveText('ensaio.wav')
+  await expect(page.getByLabel('Título',{exact:true})).toHaveValue('ensaio')
+  await page.getByRole('button',{name:'Fechar',exact:true}).click()
+  await page.locator('.demo-row').getByRole('button',{name:'Compartilhar'}).click()
+  const mode = page.getByRole('button',{name:'Modalidade',exact:true})
+  await mode.focus()
+  await page.keyboard.press('ArrowDown')
+  await expect(page.getByRole('option',{name:'Link individual'})).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(mode).toBeFocused()
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('End')
+  await page.keyboard.press('Enter')
+  await expect(mode).toHaveText('Código por e-mail')
+  await expect(page.locator('select[name=mode]')).toHaveValue('email')
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBe(390)
+})
