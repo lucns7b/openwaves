@@ -1,0 +1,10 @@
+services:
+  worker:
+    ports: !override
+      - "127.0.0.1:18787:8787"
+  studio:
+    ports: !override
+      - "127.0.0.1:18765:18765"
+    environment:
+      OPENWAVES_PORT: "18765"
+      OPENWAVES_LISTENER_URL: http://localhost:18787
