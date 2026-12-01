@@ -31,6 +31,8 @@ Use um bucket sem domínio público e sem acesso r2.dev. Configure HTTPS no dom�
 
 ## Evidência local
 
+O refinamento acrescenta o modo Google por convite. O Worker valida a assinatura, emissor e audiência do token OIDC, usa PKCE, nonce e state de uso único vinculado ao navegador, e confere o e-mail cadastrado antes de emitir uma sessão OpenWaves. O identificador do provedor é associado ao convite por HMAC. A migração preserva sessões e histórico das outras modalidades. Os cenários novos foram validados localmente em D1 com provedor sintético. [Configuração e limites da integração Google](google-oauth.md)
+
 A revisão de autenticação, autorização por recurso e consumo de serviços externos seguiu as categorias do [OWASP API Security Project](https://owasp.org/projects/api-security-project). Foram acrescentadas regressões para revogação sem confirmação remota, credenciais locais danificadas, divergência de SHA-256 no processamento e na restauração, e limite compartilhado de e-mails. A verificação do hash compara os arquivos ao catálogo local e pressupõe a integridade do próprio catálogo.
 
 Em 30 de novembro de 2026 passaram 10 testes de integração em workerd, D1 e R2 emulados, três testes do estúdio e dois cenários Playwright em Edge. O cenário completo passou por importação de um áudio sintético, publicação marcada, ingresso por código, reprodução, retomada sem consumo extra, correspondência forense e revogação. O build, os tipos e a validação local de empacotamento do Wrangler também passaram. O modo e-mail foi verificado com caixa simulada. Safari/iOS, entrega real pelo Resend e execução em uma conta Cloudflare ficam para a validação externa.

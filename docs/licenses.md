@@ -9,6 +9,8 @@
 | Playwright, TypeScript | Apache-2.0 |
 | Wrangler, Miniflare | MIT |
 | Barlow Condensed e DM Sans | SIL Open Font License 1.1, com licenças junto das fontes |
+| IBM Plex Sans e IBM Plex Mono | SIL Open Font License 1.1, com licenças em `studio/static/fonts` |
+| JOSE | MIT |
 | Python | PSF License e licenças de componentes da distribuição |
 | PulseAudio, usado no benchmark | LGPL-2.1-or-later na maior parte dos componentes, com exceções nos avisos do pacote |
 

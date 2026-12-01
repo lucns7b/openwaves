@@ -45,6 +45,8 @@ Para interromper os serviços e manter os dados, use `docker compose stop`.
 
 ## Verificação
 
+As evidências do refinamento e o estado de cada fase estão no [roadmap](docs/roadmap.md). A configuração do quarto modo de convite está no [guia do Google](docs/google-oauth.md).
+
 Use Node 24 LTS e npm com o lockfile. O projeto fixa Wrangler 4.169.1, com o Miniflare da mesma versão de runtime.
 
 ```bash
