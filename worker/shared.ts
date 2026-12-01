@@ -7,6 +7,9 @@ export interface Bindings {
   ASSETS: Fetcher
   ADMIN_TOKEN: string
   AUTH_SECRET: string
+  GOOGLE_CLIENT_ID?: string
+  GOOGLE_CLIENT_SECRET?: string
+  GOOGLE_REDIRECT_URI?: string
   RESEND_API_KEY?: string
   MAIL_FROM?: string
   DAILY_EMAIL_LIMIT?: string
@@ -107,6 +110,7 @@ export async function cleanup(env: Bindings) {
   for (const [table, condition] of [
     ['events','at < unixepoch()-?'], ['rate_windows','until <= unixepoch()'], ['sessions','expires <= unixepoch()'],
     ['dev_mail','expires <= unixepoch()'],
+    ['google_intents','expires <= unixepoch()'],
   ]) {
     const q = env.DB.prepare('DELETE FROM '+table+' WHERE rowid IN (SELECT rowid FROM '+table+' WHERE '+condition+' LIMIT 2000)')
     await (table === 'events' ? q.bind(ttl*86400) : q).run()

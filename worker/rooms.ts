@@ -1,10 +1,12 @@
 import { Hono } from 'hono'
 import { getCookie, setCookie } from 'hono/cookie'
-import { active, config, equalSecrets, isLocal, iso, json, mac, now, operation, requireValue, secretPattern, str, throttle, token, uuid } from './shared'
+import { active, config, equalSecrets, Fault, isLocal, iso, json, mac, now, operation, requireValue, secretPattern, throttle, token, uuid } from './shared'
 import type { App, Ctx, Data } from './shared'
 import { objectKey } from './admin'
+import { googleAuthorization, googleCallbackPath, googleConfig, googleIdentity } from './google'
 
 export const rooms = new Hono<App>()
+rooms.get(googleCallbackPath,finishGoogle)
 rooms.use('/:id/*', async (c,next) => {
   requireValue(uuid.test(c.req.param('id')),404,'share_unavailable')
   if (c.req.method!=='GET') {
@@ -21,23 +23,95 @@ async function sessionHash(c:Ctx,id:string) {
   if (!secretPattern.test(value)) return ''
   return mac(c.env,'session:'+id,value)
 }
-type Share = { id:string,mode:'link'|'code'|'email',recipient:string,email:string|null,code_hash:string|null,
-  expires:number|null,max_plays:number|null,plays:number,allow_seek:number,session_minutes:number }
-async function invitation(c:Ctx,id:string,body:Data):Promise<Share> {
+type Share = { id:string,mode:'link'|'code'|'email'|'google',recipient:string,email:string|null,code_hash:string|null,
+  expires:number|null,max_plays:number|null,plays:number,allow_seek:number,session_minutes:number,
+  state:'draft'|'active'|'revoked'|'deleting',token_hash:string,google_subject_hash:string|null }
+function liveShare(share:Pick<Share,'state'|'expires'>|null,detailed=false) {
+  requireValue(share,404,'share_unavailable')
+  if (detailed) requireValue(share.state!=='revoked',410,'share_revoked')
+  requireValue(share.state==='active',404,'share_unavailable')
+  const available = share.expires===null || share.expires>now()
+  requireValue(available,detailed?410:404,detailed?'share_expired':'share_unavailable')
+}
+async function invitation(c:Ctx,id:string,body:Data,detailed=false):Promise<Share> {
   const ip = c.req.header('CF-Connecting-IP') || 'local'
   await throttle(c.env,'ip:'+await mac(c.env,'rate:'+new Date().toISOString().slice(0,10),ip),120,600)
-  const supplied = str(body.token,64)
-  requireValue(secretPattern.test(supplied),404,'share_unavailable')
+  const supplied = body.token
+  requireValue(typeof supplied==='string' && secretPattern.test(supplied),404,'share_unavailable')
   const hash = await mac(c.env,'invite:'+id,supplied)
-  const share = await c.env.DB.prepare(`SELECT s.* FROM shares s WHERE s.id=? AND s.token_hash=? AND `+active)
+  const share = await c.env.DB.prepare('SELECT * FROM shares WHERE id=? AND token_hash=?')
     .bind(id,hash).first<Share>()
   requireValue(share,404,'share_unavailable')
+  liveShare(share,detailed)
   return share
 }
 rooms.post('/:id/inspect',async c=>{
-  const share = await invitation(c,c.req.param('id'),await json(c))
-  return c.json({mode:share.mode})
+  const s = await invitation(c,c.req.param('id'),await json(c),true)
+  return c.json({mode:s.mode,recipient:s.recipient,expiresAt:s.expires===null?null:iso(s.expires),
+    maxPlays:s.max_plays,remaining:remaining(s.max_plays,s.plays),allowSeek:!!s.allow_seek})
 })
+
+const googleIntentLifetime = 600
+const googleCookie = (state:string) => '__Host-ow_google_'+state.slice(0,32)
+function writeGoogleCookie(c:Ctx,state:string,value:string,maxAge:number) {
+  setCookie(c,googleCookie(state),value,{httpOnly:true,secure:true,sameSite:'Lax',path:'/',maxAge})
+}
+rooms.post('/:id/google/start',async c=>{
+  const id = c.req.param('id')
+  const share = await invitation(c,id,await json(c),true)
+  requireValue(share.mode==='google',400,'google_not_available')
+  const cfg = googleConfig(c)
+  await throttle(c.env,'google:'+id,12,googleIntentLifetime)
+  const state = token(), browser = token(), nonce = token(), verifier = token()
+  const [stateHash,browserHash,nonceHash,url] = await Promise.all([
+    mac(c.env,'google-state',state), mac(c.env,'google-browser',browser), mac(c.env,'google-nonce',nonce),
+    googleAuthorization(cfg,state,nonce,verifier),
+  ])
+  await c.env.DB.prepare(`INSERT INTO google_intents(state_hash,share_id,invite_hash,browser_hash,nonce_hash,verifier,expires)
+    VALUES(?,?,?,?,?,?,unixepoch()+?)`)
+    .bind(stateHash,id,share.token_hash,browserHash,nonceHash,verifier,googleIntentLifetime).run()
+  writeGoogleCookie(c,state,browser,googleIntentLifetime)
+  return c.json({url})
+})
+async function finishGoogle(c:Ctx) {
+  const invalid = () => c.redirect('/?auth=google_invalid',303)
+  const state = c.req.query('state') || ''
+  if (!secretPattern.test(state)) return invalid()
+  const browser = getCookie(c,googleCookie(state)) || ''
+  if (!secretPattern.test(browser)) return invalid()
+  writeGoogleCookie(c,state,'',0)
+  const db = c.env.DB
+  let roomPath = '/'
+  try {
+    const [stateHash,browserHash] = await Promise.all([mac(c.env,'google-state',state),mac(c.env,'google-browser',browser)])
+    const intent = await db.prepare(`DELETE FROM google_intents WHERE state_hash=? AND browser_hash=? AND expires>unixepoch()
+      RETURNING share_id,invite_hash,nonce_hash,verifier`).bind(stateHash,browserHash)
+      .first<{share_id:string,invite_hash:string,nonce_hash:string,verifier:string}>()
+    if (!intent || !uuid.test(intent.share_id)) return invalid()
+    roomPath = '/listen/'+intent.share_id
+    const share = await db.prepare("SELECT * FROM shares WHERE id=? AND token_hash=? AND mode='google'")
+      .bind(intent.share_id,intent.invite_hash).first<Share>()
+    requireValue(share,404,'share_unavailable')
+    liveShare(share,true)
+    const code = c.req.query('code'), error = c.req.query('error')
+    requireValue(error!=='access_denied' || code,403,'google_cancelled')
+    requireValue(!error && code && code.length<=2048,403,'google_invalid')
+    const identity = await googleIdentity(googleConfig(c),code,intent.verifier)
+    requireValue(secretPattern.test(identity.nonce) &&
+      await equalSecrets(intent.nonce_hash,await mac(c.env,'google-nonce',identity.nonce)),403,'google_invalid')
+    const email = typeof identity.email==='string' ? identity.email.toLowerCase() : ''
+    const hosted = typeof identity.hostedDomain==='string' && identity.hostedDomain.length>0
+    requireValue(identity.verified===true && (email.endsWith('@gmail.com') || hosted) &&
+      email===share.email?.toLowerCase(),403,'email_unauthorized')
+    const subject = await mac(c.env,'google-sub:'+share.id,identity.subject)
+    await openSession(c,share,'',subject)
+    return c.redirect(roomPath,303)
+  } catch (error) {
+    const reason = roomPath!=='/' && error instanceof Fault ? error.reason : 'google_unavailable'
+    return c.redirect(roomPath+'?auth='+encodeURIComponent(reason),303)
+  }
+}
+
 function emailCode() {
   // Rejection sampling gives all eight-digit codes equal probability.
   let n: number
@@ -81,6 +155,7 @@ rooms.post('/:id/unlock',async c=>{
   const db = c.env.DB
   const prior = await sessionHash(c,id)
   if (prior && await db.prepare('SELECT 1 FROM sessions WHERE hash=? AND share_id=? AND expires>unixepoch()').bind(prior,id).first()) return c.json({ok:true})
+  requireValue(s.mode!=='google',403,'google_required')
   if (s.mode!=='link') await throttle(c.env,'unlock:'+id,10,600)
   const submitted = typeof body.code==='string' && body.code.length<=128 ? body.code : ''
   let code = ''
@@ -92,25 +167,40 @@ rooms.post('/:id/unlock',async c=>{
     code=await mac(c.env,'otp:'+id,submitted)
     requireValue(await db.prepare('SELECT 1 FROM shares WHERE id=? AND otp_hash=? AND otp_expires>unixepoch()').bind(id,code).first(),403,'invalid_code')
   }
-  const value = token()
-  const hash = await mac(c.env,'session:'+id,value)
-  const expires = Math.min(now()+s.session_minutes*60,s.expires ?? Number.MAX_SAFE_INTEGER)
-  const result = await db.prepare(`INSERT INTO sessions(hash,share_id,expires)
-    SELECT ?,s.id,? FROM shares s WHERE s.id=? AND `+active+` AND ?>unixepoch()
-    AND (s.mode<>'email' OR (s.otp_hash=? AND s.otp_expires>unixepoch()))
-    AND (SELECT COUNT(*) FROM sessions x WHERE x.share_id=s.id AND x.expires>unixepoch())<s.max_sessions`)
-    .bind(hash,expires,id,expires,code).run()
-  requireValue(result.meta.changes,409,'session_unavailable')
-  writeCookie(c,id,value,Math.max(1,expires-now()))
+  await openSession(c,s,code)
   return c.json({ok:true})
 })
+async function openSession(c:Ctx,s:Share,code:string,subject:string|null=null) {
+  const value = token()
+  const hash = await mac(c.env,'session:'+s.id,value)
+  const expires = Math.min(now()+s.session_minutes*60,s.expires ?? Number.MAX_SAFE_INTEGER)
+  const db = c.env.DB
+  const result = await db.prepare(`INSERT INTO sessions(hash,share_id,expires,google_subject_hash)
+    SELECT ?,s.id,?,? FROM shares s WHERE s.id=? AND s.token_hash=? AND `+active+` AND ?>unixepoch()
+    AND (s.mode<>'email' OR (s.otp_hash=? AND s.otp_expires>unixepoch()))
+    AND ((s.mode<>'google' AND ? IS NULL) OR
+      (s.mode='google' AND ? IS NOT NULL AND (s.google_subject_hash IS NULL OR s.google_subject_hash=?)))
+    AND (SELECT COUNT(*) FROM sessions x WHERE x.share_id=s.id AND x.expires>unixepoch())<s.max_sessions`)
+    .bind(hash,expires,subject,s.id,s.token_hash,expires,code,subject,subject,subject).run()
+  if (!result.meta.changes && subject) {
+    const current = await db.prepare('SELECT state,expires,google_subject_hash FROM shares WHERE id=? AND token_hash=?')
+      .bind(s.id,s.token_hash).first<Share>()
+    liveShare(current,true)
+    requireValue(!current?.google_subject_hash || current.google_subject_hash===subject,403,'email_unauthorized')
+  }
+  requireValue(result.meta.changes,409,'session_unavailable')
+  writeCookie(c,s.id,value,Math.max(1,expires-now()))
+}
 async function session(c:Ctx,id:string) {
   const hash = await sessionHash(c,id)
   requireValue(hash,401,'session_required')
-  const s = await c.env.DB.prepare(`SELECT s.recipient,s.mode,s.expires,s.max_plays,s.plays,s.allow_seek,x.expires AS session_expires
-    FROM sessions x JOIN shares s ON s.id=x.share_id WHERE x.hash=? AND s.id=? AND x.expires>unixepoch() AND `+active)
+  const s = await c.env.DB.prepare(`SELECT s.recipient,s.mode,s.state,s.expires,s.max_plays,s.plays,s.allow_seek,x.expires AS session_expires
+    FROM sessions x JOIN shares s ON s.id=x.share_id WHERE x.hash=? AND s.id=?`)
     .bind(hash,id).first<Share & {session_expires:number}>()
   requireValue(s,401,'session_expired')
+  requireValue(s.state!=='revoked',401,'share_revoked')
+  requireValue(s.expires===null || s.expires>now(),401,'share_expired')
+  requireValue(s.state==='active' && s.session_expires>now(),401,'session_expired')
   return {hash,s}
 }
 const remaining = (max:number|null,used:number) => max===null ? null : Math.max(0,max-used)

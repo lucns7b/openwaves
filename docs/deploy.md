@@ -13,3 +13,5 @@ O repositório inclui IDs de desenvolvimento. Execute provisão e deploy apenas 
 A rota administrativa verifica uma credencial Bearer longa e independente. Guarde o arquivo de credencial apenas no host autorizado. Preserve o segredo de autenticação durante recuperações para manter convites emitidos. Para invalidar todos os convites existentes, rotacione esse segredo e reemita os links.
 
 A sala entrega o conteúdo ao ouvinte mesmo quando o estúdio estiver desligado. Para atualizar o branding da página, altere `web/brand.ts` e a imagem da sala antes do build. O nome mostrado no estúdio pode ser alterado nas configurações.
+
+Para habilitar convites com Google, siga a configuração do [login com Google](google-oauth.md).

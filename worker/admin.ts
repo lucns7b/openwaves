@@ -27,8 +27,8 @@ admin.post('/shares',async c => {
   const invite = str(b.token ?? token(),64)
   const recipient = str(b.recipient,200)
   const mode = str(b.mode,8)
-  requireValue(uuid.test(id) && secretPattern.test(invite) && ['link','email','code'].includes(mode))
-  const email = mode === 'email' ? str(b.email,254) : null
+  requireValue(uuid.test(id) && secretPattern.test(invite) && ['link','email','code','google'].includes(mode))
+  const email = mode === 'email' || mode === 'google' ? str(b.email,254) : null
   requireValue(!email || /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/.test(email))
   const codeHash = mode === 'code' ? await mac(c.env,'code:'+id,str(b.code,128,6)) : null
   let expires: number | null = null

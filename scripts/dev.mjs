@@ -20,7 +20,10 @@ async function localSecret(file) {
 }
 const admin=await localSecret(process.env.OPENWAVES_ADMIN_TOKEN_FILE || path.join(state,'admin-token'))
 const auth=await localSecret(path.join(state,'auth-secret'))
-await writeFile(path.join(state,'.dev.vars'),`ADMIN_TOKEN=${admin}\nAUTH_SECRET=${auth}\nDEV_MAIL=1\n`,{mode:0o600})
+const googleVars=['GOOGLE_CLIENT_ID','GOOGLE_CLIENT_SECRET','GOOGLE_REDIRECT_URI']
+  .filter(key=>process.env[key])
+  .map(key=>`${key}=${JSON.stringify(process.env[key])}\n`).join('')
+await writeFile(path.join(state,'.dev.vars'),`ADMIN_TOKEN=${admin}\nAUTH_SECRET=${auth}\nDEV_MAIL=1\n${googleVars}`,{mode:0o600})
 const config=JSON.parse(await readFile(path.join(root,'wrangler.jsonc'),'utf8'))
 config.main=path.join(root,config.main)
 config.assets.directory=path.join(root,config.assets.directory)

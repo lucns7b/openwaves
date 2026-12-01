@@ -1,8 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { build } from 'esbuild'
-import { Miniflare } from 'miniflare'
+import { Miniflare, Response } from 'miniflare'
 import { readFile } from 'node:fs/promises'
-import { randomBytes, randomUUID } from 'node:crypto'
+import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from 'node:crypto'
 
 const origin = 'http://localhost'
 const adminSecret = randomBytes(32).toString('hex')
@@ -10,22 +10,58 @@ const track = randomUUID()
 const manifest = '#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:6\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXTINF:6.0,\nseg00000.ts\n#EXTINF:6.0,\nseg00001.ts\n#EXT-X-ENDLIST\n'
 const segment = new Uint8Array([0x47,0,0])
 const limits = { STORAGE_LIMIT_BYTES:'1000000', MONTHLY_OPERATION_LIMIT:'10000' }
+const googleClient = 'test.apps.googleusercontent.com'
+const googleCallback = '/api/rooms/google/callback'
+const googleRedirect = origin + googleCallback
+const {publicKey,privateKey} = generateKeyPairSync('rsa',{modulusLength:2048})
+const googleKey = {...publicKey.export({format:'jwk'}),kid:'test-key',alg:'RS256',use:'sig'}
+const exchanges = new Map<string,{verifierHash:string,idToken:string}>()
+let tokenRequests = 0
+const legacyId = randomUUID()
+const legacyTrack = randomUUID()
+const legacyGrant = randomUUID()
 let mf: Miniflare
 let db: Awaited<ReturnType<Miniflare['getD1Database']>>
 beforeAll(async()=>{
   const compiled = await build({entryPoints:['worker/index.ts'],bundle:true,format:'esm',target:'es2022',write:false})
-  const vars = {ADMIN_TOKEN:adminSecret,AUTH_SECRET:randomBytes(32).toString('hex'),DEV_MAIL:'1',...limits}
+  const vars = {ADMIN_TOKEN:adminSecret,AUTH_SECRET:randomBytes(32).toString('hex'),DEV_MAIL:'1',...limits,
+    GOOGLE_CLIENT_ID:googleClient,GOOGLE_CLIENT_SECRET:'synthetic-test-secret',GOOGLE_REDIRECT_URI:googleRedirect}
   mf = new Miniflare({cf:false,logRequests:false,telemetry:{enabled:false},workers:[{config:{
     name:'openwaves-test',compatibilityDate:'2026-11-27',
     manifest:{mainModule:'worker.mjs',modules:{'worker.mjs':{type:'esm',contents:compiled.outputFiles[0].text}}},
     env:{DB:{type:'d1',id:'DB'},AUDIO:{type:'r2',name:'test-audio'},
       ...Object.fromEntries(Object.entries(vars).map(([k,value])=>[k,{type:'text',value}]))}
-  }}]})
+  },dev:{outboundService:{type:'fetcher', async handler(request) {
+    if (request.url==='https://www.googleapis.com/oauth2/v3/certs') return Response.json({keys:[googleKey]})
+    if (request.url!=='https://oauth2.googleapis.com/token') return new Response(null,{status:404})
+    tokenRequests++
+    const body = new URLSearchParams(await request.text())
+    const exchange = exchanges.get(body.get('code') ?? '')
+    if (!exchange || request.method!=='POST' || body.get('grant_type')!=='authorization_code' ||
+      body.get('client_id')!==googleClient || body.get('client_secret')!==vars.GOOGLE_CLIENT_SECRET ||
+      body.get('redirect_uri')!==googleRedirect ||
+      createHash('sha256').update(body.get('code_verifier') ?? '').digest('base64url')!==exchange.verifierHash) {
+      return Response.json({error:'invalid_grant'},{status:400})
+    }
+    return Response.json({id_token:exchange.idToken,access_token:'discarded'})
+  }}}}]})
   db = await mf.getD1Database('DB')
   const migration = (await readFile('migrations/0001_room.sql','utf8')).trim()
   for (const statement of migration.split(/;\s*(?=CREATE (?:TABLE|TRIGGER|INDEX)|INSERT INTO storage_usage VALUES)/)) {
     await db.prepare(statement).run()
   }
+  await db.batch([
+    db.prepare(`INSERT INTO shares(id,recipient,mode,token_hash,spec_hash,state,created,max_sessions,session_minutes,allow_seek)
+      VALUES(?,'Legacy','email','existing-token','existing-spec','active',unixepoch(),1,30,1)`).bind(legacyId),
+    db.prepare(`INSERT INTO tracks VALUES(?,?,0,'Legacy track','1','',8,'[]','legacy-watermark',1)`).bind(legacyId,legacyTrack),
+    db.prepare(`INSERT INTO objects(share_id,track_id,name,size,digest,ready) VALUES(?,?,'seg00000.ts',13,'digest',1)`).bind(legacyId,legacyTrack),
+    db.prepare("INSERT INTO sessions VALUES('existing-session',?,unixepoch()+300)").bind(legacyId),
+    db.prepare("INSERT INTO grants(session_hash,share_id,track_id,id,started) VALUES('existing-session',?,?,?,unixepoch())").bind(legacyId,legacyTrack,legacyGrant),
+    db.prepare("UPDATE shares SET otp_hash='existing-otp',otp_expires=unixepoch()+300 WHERE id=?").bind(legacyId),
+    db.prepare("INSERT INTO dev_mail VALUES(?,'12345678',unixepoch()+300)").bind(legacyId),
+  ])
+  const upgrade = (await readFile('migrations/0002_google_oidc.sql','utf8')).trim()
+  await db.batch(upgrade.split(/;(?:\r?\n)+(?=ALTER |CREATE |DROP |INSERT )/).map(statement=>db.prepare(statement)))
 })
 afterAll(async()=>{ await mf?.dispose() })
 const adminPath = '/api/admin/shares'
@@ -68,6 +104,138 @@ async function unlock(r:Room,code?:string) {
 }
 const play = (r:Room,Cookie:string,body:object={}) => http(path(r)+'/tracks/'+track+'/play','POST',body,{Cookie})
 const info = (r:Room,Cookie:string) => http(path(r),'GET',undefined,{Cookie})
+const googleStart = (r:Room, headers:Record<string,string>={}) => http(path(r)+'/google/start','POST',{token:r.token},headers)
+async function startGoogle(r:Room) {
+  const response = await googleStart(r)
+  const {url} = await checked(response)
+  const cookie = response.headers.get('Set-Cookie')!
+  expect(cookie).toContain('HttpOnly')
+  expect(cookie).toContain('Secure')
+  expect(cookie).toContain('SameSite=Lax')
+  const auth = new URL(url)
+  expect(auth.origin+auth.pathname).toBe('https://accounts.google.com/o/oauth2/v2/auth')
+  expect(auth.searchParams.get('redirect_uri')).toBe(googleRedirect)
+  expect(auth.searchParams.get('scope')).toBe('openid email')
+  expect(auth.searchParams.get('code_challenge_method')).toBe('S256')
+  expect(auth.searchParams.get('code_challenge')).toMatch(/^[A-Za-z0-9_-]{43}$/)
+  expect(auth.searchParams.get('state')).toMatch(/^[0-9a-f]{64}$/)
+  expect(auth.searchParams.get('nonce')).toMatch(/^[0-9a-f]{64}$/)
+  expect(url).not.toContain(r.token)
+  return {auth,cookie:cookie.split(';')[0]}
+}
+type GoogleIntent = Awaited<ReturnType<typeof startGoogle>>
+function googleCode(intent:GoogleIntent,claims:Record<string,unknown>={},badSignature=false) {
+  const now = Math.floor(Date.now()/1000)
+  const payload = {iss:'https://accounts.google.com',aud:googleClient,exp:now+300,iat:now,sub:'synthetic-subject',
+    email:'listener@gmail.com',email_verified:true,nonce:intent.auth.searchParams.get('nonce'),...claims}
+  const jwt = [{alg:'RS256',kid:googleKey.kid},payload].map(p=>Buffer.from(JSON.stringify(p)).toString('base64url')).join('.')
+  const signature = sign('sha256',Buffer.from(jwt),privateKey)
+  if (badSignature) signature[0]^=1
+  const code = randomUUID()
+  exchanges.set(code,{verifierHash:intent.auth.searchParams.get('code_challenge')!,idToken:jwt+'.'+signature.toString('base64url')})
+  return code
+}
+function callback(intent:GoogleIntent,query:Record<string,string>,Cookie=intent.cookie) {
+  const params = new URLSearchParams({state:intent.auth.searchParams.get('state')!,...query})
+  return mf.dispatchFetch(origin+googleCallback+'?'+params,{headers:{Cookie},redirect:'manual'})
+}
+describe('migração de convites e login Google em D1 local',()=>{
+  it('preserva dados e vínculos do esquema anterior, incluindo inventário, OTP e histórico',async()=>{
+    expect(await db.prepare('SELECT mode,plays,otp_hash FROM shares WHERE id=?').bind(legacyId).first()).toEqual({mode:'email',plays:1,otp_hash:'existing-otp'})
+    expect(await db.prepare('SELECT watermark FROM tracks WHERE share_id=?').bind(legacyId).first('watermark')).toBe('legacy-watermark')
+    expect(await db.prepare('SELECT ready FROM objects WHERE share_id=?').bind(legacyId).first('ready')).toBe(1)
+    expect(await db.prepare('SELECT hash FROM sessions WHERE share_id=?').bind(legacyId).first('hash')).toBe('existing-session')
+    expect(await db.prepare('SELECT id FROM grants WHERE share_id=?').bind(legacyId).first('id')).toBe(legacyGrant)
+    expect((await db.prepare('SELECT kind FROM events WHERE share_id=? ORDER BY id').bind(legacyId).all()).results).toEqual([{kind:'session_opened'},{kind:'play'}])
+    expect(await db.prepare('SELECT code FROM dev_mail WHERE share_id=?').bind(legacyId).first('code')).toBe('12345678')
+    expect(await db.prepare('SELECT bytes FROM storage_usage').first('bytes')).toBe(13)
+    await db.prepare('DELETE FROM shares WHERE id=?').bind(legacyId).run()
+    expect(await db.prepare('SELECT id FROM grants WHERE share_id=?').bind(legacyId).first()).toBeNull()
+    expect(await db.prepare('SELECT bytes FROM storage_usage').first('bytes')).toBe(0)
+  })
+  it('só revela contexto com a chave e exige Google somente na modalidade configurada',async()=>{
+    const room = await publish({mode:'google',email:'Listener@GMAIL.COM',maxPlays:2,allowSeek:false})
+    expect(await checked(await http(path(room)+'/inspect','POST',{token:room.token}))).toEqual({
+      mode:'google',recipient:'Teste autorizado',maxPlays:2,remaining:2,allowSeek:false,expiresAt:null,
+    })
+    expect((await checked(await requestSession(room),403)).error).toBe('google_required')
+    expect((await googleStart(room,{Origin:'https://elsewhere.invalid'})).status).toBe(403)
+    const otherOrigin = 'https://room.example.invalid'
+    const unconfigured = await mf.dispatchFetch(otherOrigin+path(room)+'/google/start',{
+      method:'POST',headers:{Origin:otherOrigin,'Content-Type':'application/json'},body:JSON.stringify({token:room.token}),
+    })
+    expect((await checked(unconfigured,503)).error).toBe('google_unconfigured')
+    await expect(db.prepare("INSERT INTO sessions(hash,share_id,expires) VALUES('unauthenticated',?,unixepoch()+300)")
+      .bind(room.id).run()).rejects.toThrow('google_session_identity_required')
+    const link = await publish()
+    expect((await googleStart(link)).status).toBe(400)
+    await unlock(link)
+    await db.prepare('UPDATE shares SET expires=unixepoch()-1 WHERE id=?').bind(room.id).run()
+    expect((await checked(await http(path(room)+'/inspect','POST',{token:room.token}),410)).error).toBe('share_expired')
+    await checked(await admin(adminPath+'/'+room.id+'/revoke','POST',{}))
+    expect((await checked(await http(path(room)+'/inspect','POST',{token:room.token}),410)).error).toBe('share_revoked')
+    expect((await checked(await http(path(room)+'/inspect','POST',{token:randomBytes(32).toString('hex')}),404)).error).toBe('share_unavailable')
+  })
+  it('emite uma única sessão vinculada ao navegador, protege o subject e impede retomada por outra conta',async()=>{
+    const room = await publish({mode:'google',email:'listener@gmail.com',maxSessions:2})
+    const intent = await startGoogle(room)
+    const code = googleCode(intent)
+    const calls = tokenRequests
+    expect((await callback(intent,{code},'')).headers.get('Location')).toBe('/?auth=google_invalid')
+    const forgedCookie = intent.cookie.split('=')[0]+'='+randomBytes(32).toString('hex')
+    expect((await callback(intent,{code},forgedCookie)).headers.get('Location')).toBe('/?auth=google_invalid')
+    expect(tokenRequests).toBe(calls)
+    const callbacks = await Promise.all([callback(intent,{code}),callback(intent,{code})])
+    expect(callbacks.map(r=>r.headers.get('Location')).sort()).toEqual(['/?auth=google_invalid','/listen/'+room.id])
+    expect(tokenRequests-calls).toBe(1)
+    const response = callbacks.find(r=>r.headers.get('Location')==='/listen/'+room.id)!
+    const cookie = response.headers.getSetCookie().find(header=>header.startsWith('__Host-ow_'+room.id+'='))!
+    expect(cookie).toContain('SameSite=Strict')
+    expect((await checked(await info(room,cookie.split(';')[0]))).mode).toBe('google')
+    expect((await checked(await play(room,cookie.split(';')[0]))).grantId).toBeTruthy()
+    expect(await db.prepare('SELECT google_subject_hash FROM shares WHERE id=?').bind(room.id).first('google_subject_hash')).toMatch(/^[0-9a-f]{64}$/)
+    const newAccount = await startGoogle(room)
+    expect((await callback(newAccount,{code:googleCode(newAccount,{sub:'different-account'})})).headers.get('Location')).toBe('/listen/'+room.id+'?auth=email_unauthorized')
+  })
+  it('valida assinatura e claims e distingue Gmail/Workspace de endereços externos',async()=>{
+    const room = await publish({mode:'google',email:'listener@example.invalid'})
+    const cases: Array<[Record<string,unknown>,string,boolean?]> = [
+      [{email:'listener@example.invalid'},'email_unauthorized'],
+      [{email:'other@example.invalid',hd:'example.invalid'},'email_unauthorized'],
+      [{email:'listener@example.invalid',hd:'example.invalid',email_verified:false},'email_unauthorized'],
+      [{aud:'other.apps.googleusercontent.com'},'google_invalid'],
+      [{iss:'https://elsewhere.invalid'},'google_invalid'],
+      [{nonce:'invalid'},'google_invalid'],
+      [{exp:1},'google_invalid'],
+      [{azp:'other.apps.googleusercontent.com'},'google_invalid'],
+      [{},'google_invalid',true],
+    ]
+    for (const [claims,error,badSignature] of cases) {
+      const intent = await startGoogle(room)
+      const response = await callback(intent,{code:googleCode(intent,claims,badSignature)})
+      expect(response.headers.get('Location')).toBe('/listen/'+room.id+'?auth='+error)
+    }
+    const workspace = await startGoogle(room)
+    const response = await callback(workspace,{code:googleCode(workspace,{email:'listener@example.invalid',hd:'example.invalid'})})
+    expect(response.headers.get('Location')).toBe('/listen/'+room.id)
+  })
+  it('consome state de cancelamento e respeita revogação, expiração e limite durante o retorno',async()=>{
+    const room = await publish({mode:'google',email:'listener@gmail.com'})
+    const cancelled = await startGoogle(room)
+    expect((await callback(cancelled,{error:'access_denied',redirect:'https://elsewhere.invalid'})).headers.get('Location')).toBe('/listen/'+room.id+'?auth=google_cancelled')
+    expect((await callback(cancelled,{code:googleCode(cancelled)})).headers.get('Location')).toBe('/?auth=google_invalid')
+    const first = await startGoogle(room)
+    expect((await callback(first,{code:googleCode(first)})).headers.get('Location')).toBe('/listen/'+room.id)
+    const limited = await startGoogle(room)
+    expect((await callback(limited,{code:googleCode(limited)})).headers.get('Location')).toBe('/listen/'+room.id+'?auth=session_unavailable')
+    const expired = await startGoogle(room)
+    await db.prepare('UPDATE google_intents SET expires=unixepoch()-1 WHERE share_id=?').bind(room.id).run()
+    expect((await callback(expired,{code:googleCode(expired)})).headers.get('Location')).toBe('/?auth=google_invalid')
+    const revoked = await startGoogle(room)
+    await checked(await admin(adminPath+'/'+room.id+'/revoke','POST',{}))
+    expect((await callback(revoked,{code:googleCode(revoked)})).headers.get('Location')).toBe('/listen/'+room.id+'?auth=share_revoked')
+  })
+})
 describe('publicação e autorizações no D1/R2 local',()=>{
   it('bloqueia novos OTPs ao atingir o orçamento conjunto de e-mail',async()=>{
     const room = await publish({mode:'email',email:'test@example.org'})
@@ -177,7 +345,8 @@ describe('publicação e autorizações no D1/R2 local',()=>{
       if (action==='timeout') await db.prepare('UPDATE sessions SET expires=unixepoch()-1 WHERE share_id=?').bind(r.id).run()
       expect((await http(manifest,'GET',undefined,{Cookie})).status).toBe(403)
       expect((await http(manifest.replace('index.m3u8','seg00001.ts'),'GET',undefined,{Cookie})).status).toBe(403)
-      expect((await info(r,Cookie)).status).toBe(401)
+      const expected = {revoke:'share_revoked',expire:'share_expired',timeout:'session_expired'}[action]
+      expect((await checked(await info(r,Cookie),401)).error).toBe(expected)
       if (action!=='timeout') expect((await requestSession(r)).status).toBe(404)
     }
   })
