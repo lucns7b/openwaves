@@ -82,6 +82,27 @@ class StudioTests(unittest.TestCase):
         media.render.assert_not_called()
         cloud.call.assert_not_called()
 
+    def test_share_reuses_requested_id_for_the_same_google_invite(self):
+        media = Mock()
+        studio = Studio(self.root / "live", media=media)
+        source = self.root / "synthetic.wav"
+        source.write_bytes(b"synthetic fixture")
+        media.inspect_audio.return_value = {"sha256": "0"*64, "duration": 1, "peaks": [0.5]}
+        version = studio.import_audio(source, {"title":"Teste", "label":"v1"})["id"]
+        recipient = studio.recipient({"name":"Teste", "email":"guest@example.test"})["id"]
+        share_id = "98d8f1c2-c4ab-42c3-87b9-b5bb45659d34"
+        request = {"id":share_id, "versions":[version], "recipient":recipient, "mode":"google",
+                   "sessionMinutes":60, "maxSessions":1}
+
+        self.assertEqual(studio.share(request), {"id":share_id})
+        self.assertEqual(studio.share(request), {"id":share_id})
+        with self.assertRaisesRegex(Invalid, "outras definições"):
+            studio.share({**request, "maxSessions":2})
+        state = studio.state()
+        self.assertEqual(len(state["shares"]), 1)
+        self.assertEqual(state["shares"][0]["email"], "guest@example.test")
+        self.assertEqual(state["shareTracks"], [{"share_id":share_id, "version_id":version, "position":0}])
+
     def test_restore_verifies_audio_contents(self):
         store = Store(self.root / "live")
         with store.connect() as db:

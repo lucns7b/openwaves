@@ -13,6 +13,7 @@ drawer.addEventListener("click", event => {
 });
 drawer.addEventListener("close", () => { drawer.replaceChildren(); });
 const panels = ["Demos","Compartilhamentos","Destinatários","Histórico","Rastreamento","Configurações"];
+const panelRoutes = ["demos","convites","destinatarios","historico","rastreamento","configuracoes"];
 const paths = [
   '<path d="M3 8v8m4-12v16m5-13v10m5-14v18m4-13v8"/>',
   '<path d="M9 15l6-6m-4-2 2-2a4 4 0 0 1 6 6l-3 3m-3 3-2 2a4 4 0 0 1-6-6l3-3"/>',
@@ -39,6 +40,7 @@ function syncSelect(select){
   control.list.replaceChildren(...Array.from(select.options,(item,index)=>{
     const choice=document.createElement("div");
     choice.setAttribute("role","option");
+    choice.setAttribute("aria-label",item.textContent);
     choice.setAttribute("aria-selected",String(item.selected));
     if(item.disabled)choice.setAttribute("aria-disabled","true");
     choice.tabIndex=-1;
@@ -119,7 +121,7 @@ function enhanceSelects(scope){
     });
   }
 }
-const modeName = x => ({link:"Link individual",code:"Link e código",email:"Código por e-mail"}[x]||x);
+const modeName = x => ({link:"Link individual",code:"Link e código",email:"Código por e-mail",google:"Entrar com Google"}[x]||x);
 const statusName = x => ({draft:"Rascunho",active:"Publicado",revoked:"Revogado"}[x]||x);
 const dt = x => x ? new Date(typeof x==="number" && x<100000000000 ? x*1000 : x).toLocaleString("pt-BR",{dateStyle:"short",timeStyle:"short"}) : "Sem expiração";
 const duration = n => Math.floor(n/60)+":"+String(Math.floor(n%60)).padStart(2,"0");
@@ -164,6 +166,35 @@ function login(){
 async function refresh(){
   state=await api("state");csrf=state.csrf;draw();
 }
+function navigateTo(index, focus=true){
+  panel=index;
+  const target="#"+panelRoutes[index];
+  if(location.hash!==target)window.history.pushState(null,"",target);
+  draw();
+  if(focus){
+    const heading=root.querySelector("h1");
+    heading.tabIndex=-1;
+    heading.focus();
+  }
+}
+function restoreNavigation(){
+  panel=Math.max(0,panelRoutes.indexOf(location.hash.slice(1).split("/")[0]));
+}
+function restoreDetails(){
+  const demo=location.hash.match(/^#demos\/([a-f0-9-]{36})\/versoes$/)?.[1];
+  const recipient=location.hash.match(/^#destinatarios\/([a-f0-9-]{36})$/)?.[1];
+  if(demo&&at("demos",demo))demoDetail(demo,false);
+  if(recipient&&at("recipients",recipient))recipientDetail(recipient,false);
+}
+restoreNavigation();
+window.addEventListener("popstate",()=>{
+  if(!state)return;
+  if(modal.open)modal.close();
+  restoreNavigation();draw();restoreDetails();
+});
+modal.addEventListener("close",()=>{
+  if(!modal.open&&location.hash.includes("/"))window.history.replaceState(null,"",location.hash.split("/")[0]);
+});
 function navigation(mobile=false){
   function group(label, indexes){
     return '<div class="nav-group"><h2>'+label+'</h2>'+indexes.map(i=>
@@ -173,10 +204,10 @@ function navigation(mobile=false){
   return '<div class="nav-head">'+brand+(mobile?button("hide-menu","Fechar"):"")+'</div>'+
     '<div class="workspace"><img src="/room.webp" alt=""><div><small>Estúdio local</small><strong>'+e(state.settings.brand)+'</strong></div></div>'+
     '<nav aria-label="Painel">'+group("Biblioteca",[0,1,2])+group("Administração",[3,4,5])+'</nav>'+
-    '<div class="sidefoot">'+button("logout","Sair do estúdio")+'</div>';
+    '<div class="sidefoot"><a href="/design-system" rel="noopener" target="_blank">Componentes</a>'+button("logout","Sair do estúdio")+'</div>';
 }
 function draw(){
-  const content=[library,shares,recipients,history,forensics,settings][panel]();
+  const content=[library,shares,recipients,accessHistoryView,forensics,settings][panel]();
   root.innerHTML='<div class="layout"><aside class="sidebar">'+navigation()+'</aside>'+
     '<main><header class="top"><button class="menu-trigger" data-act="show-menu" aria-controls="navigation" aria-haspopup="dialog"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"/></svg>Menu</button><span class="crumb">Estúdio <span aria-hidden="true">/</span> <b>'+panels[panel]+'</b></span></header><section class="page">'+content+'</section></main></div>';
   enhanceSelects(root);
@@ -197,7 +228,7 @@ function libraryRows(){
 }
 function library(){
   const tabs=[["ativas","Ativas",state.demos.filter(d=>!d.archived).length],["arquivadas","Arquivadas",state.demos.filter(d=>d.archived).length],["playlists","Playlists",state.playlists.length]];
-  return heading("Clique em uma faixa para ouvir ou compartilhe uma versão por convite.",sub==="playlists"?button("edit-playlist","+ Nova playlist","","primary"):button("import","+ Importar demo","","primary"))+
+  return heading("Ouça as gravações, compare versões e organize playlists.",sub==="playlists"?button("edit-playlist","+ Nova playlist","","primary"):button("import","+ Importar demo","","primary"))+
     '<div class="toolbar"><div class="tabs">'+tabs.map(([id,label,n])=>'<button data-act="sub" data-id="'+id+'" class="'+(id===sub?"active":"")+'">'+label+' <span class="count">'+n+'</span></button>').join("")+'</div><input id="search" type="search" aria-label="Buscar por título" placeholder="Buscar por título" value="'+e(filter)+'"></div><div id="library-rows">'+libraryRows()+'</div>';
 }
 function shares(){
@@ -207,13 +238,23 @@ function shares(){
 }
 function recipients(){
   return heading("Pessoas autorizadas a receber suas gravações.",button("new-recipient","+ Adicionar destinatário","","primary"))+
-    (state.recipients.map(r=>row(r.name,r.email||"Identificação manual",'<span class="tag">'+state.shares.filter(s=>s.recipient_id===r.id).length+' compartilhamentos</span>',2)).join("")||empty(2,"Nenhum destinatário","Cadastre uma identificação manual ou um nome e e-mail."));
+    (state.recipients.map(r=>row(r.name,r.email||"Identificação manual",button("recipient-detail","Ver destinatário",r.id),2,["recipient-detail",r.id])).join("")||empty(2,"Nenhum destinatário","Cadastre uma identificação manual ou um nome e e-mail."));
+}
+function recipientDetail(id,updateRoute=true){
+  const recipient=at("recipients",id);
+  if(updateRoute)window.history.pushState(null,"","#destinatarios/"+encodeURIComponent(id));
+  const shares=state.shares.filter(share=>share.recipient_id===id);
+  dialog(recipient.name,'<nav class="detail-crumb" aria-label="Localização"><ol><li>Biblioteca</li><li><a href="#destinatarios" data-act="close">Destinatários</a></li><li aria-current="page">'+e(recipient.name)+'</li></ol></nav>'+
+    facts([["E-mail",recipient.email||"Sem e-mail cadastrado"],["Convites",shares.length]])+
+    '<section class="tool"><h3>Convites da pessoa</h3>'+
+    (shares.map(share=>row(modeName(share.mode),statusName(share.status),button("share-detail","Ver convite",share.id))).join("")||
+      '<p>Nenhum convite foi criado para esta pessoa.</p>')+'</section>');
 }
 function remoteRows(events){
   const labels={session_opened:"Entrada na sala",play:"Reprodução iniciada",replay:"Nova reprodução"};
   return events.map(i=>row(labels[i.kind]||i.kind,dt(i.at)+(i.trackId?" · "+(at("versions",i.trackId)?.label||i.trackId):""))).join("")||'<p class="soft">Nenhum evento registrado.</p>';
 }
-function history(){
+function accessHistoryView(){
   return heading("Atividade administrativa local e eventos de acesso da distribuição.")+
     '<label>Origem<select id="history-share">'+option("","Estúdio local",!selectedHistory)+state.shares.filter(s=>s.status!=="draft").map(s=>option(s.id,s.recipient+" · "+dt(s.created),s.id===selectedHistory)).join("")+'</select></label><div class="audit">'+
     (selectedHistory?(remoteHistory?remoteRows(remoteHistory.events):'<p class="soft">Consultando distribuição…</p>')+
@@ -221,10 +262,12 @@ function history(){
       state.history.map(h=>row(h.action,dt(h.created)+(h.resource?" · "+h.resource:""))).join("")||empty(3,"Histórico vazio","As operações do estúdio aparecem aqui."))+'</div>';
 }
 function forensics(){
-  let out=heading("Investigue uma gravação usando as chaves e os registros deste estúdio.")+forms("investigate",fileInput+'<label class="check"><input type="checkbox" name="speed"> Verificar alterações de velocidade</label>',"Analisar arquivo");
+  let out=heading("Compare a marca de uma gravação com os convites emitidos.")+
+    forms("investigate",fileInput+'<label class="check"><input type="checkbox" name="speed"> Verificar alterações de velocidade</label><small>Ative esta opção se a gravação parecer acelerada ou mais lenta. A análise pode demorar mais.</small>',"Analisar arquivo");
   if(!report)return out;
   const labels={match:"Correspondência válida",no_mark:"Nenhuma marca detectada",inconclusive:"Resultado inconclusivo"};
   out+='<section class="section report"><h2>'+labels[report.status]+'</h2>'+facts([["SHA-256",report.sha256],["Identificadores detectados",report.candidates.join(", ")||"Nenhum"]]);
+  if(report.status==="inconclusive")out+='<p class="soft">O detector não conseguiu associar o sinal com segurança. Se possível, analise um trecho mais longo ou confira alterações de velocidade.</p>';
   for(const m of report.matches){
     out+=facts([["Gravação",m.title+" · "+m.label],["Destinatário",m.recipient],["Compartilhamento",m.share_id],["Modalidade",modeName(m.mode)],["Criação",dt(m.created)]])+
       '<details><summary>Histórico de acesso</summary>'+(m.events?remoteRows(m.events):'<p class="soft">Distribuição indisponível.</p>')+'</details>';
@@ -232,16 +275,17 @@ function forensics(){
   return out+'<p class="soft">A correspondência identifica a cópia emitida. A autoria do vazamento exige outras evidências.</p><details><summary>Saída do detector</summary><pre>'+e(report.raw)+'</pre></details></section>';
 }
 function settings(){
-  return heading("Identidade do estúdio, retenção de eventos locais e recuperação.")+
+  return heading("Personalize o estúdio e mantenha uma cópia privada dos seus dados.")+
     forms("settings",textInput("Nome da banda no estúdio","brand",state.settings.brand,"required maxlength=80")+textInput("Retenção do histórico local (dias)","retention",state.settings.retention,"required type=number min=1 max=365"),"Salvar alterações")+
     '<div class="section tool"><h2>Distribuição</h2><p>Consulte o armazenamento e as operações contabilizadas pelo Worker.</p>'+button("usage","Consultar uso")+'<div id="usage"></div></div>'+
-    '<div class="tool"><h2>Backup local</h2><p>Inclui biblioteca, originais, registros de marcação, chaves e credencial do estúdio. Guarde em um volume privado e criptografado.</p>'+button("backup","Criar backup")+'<div id="backup-result"></div></div>';
+    '<div class="tool"><h2>Backup e recuperação</h2><p>O backup reúne a biblioteca, os originais, os registros de marcação e as chaves. Ele será salvo no armazenamento privado do estúdio. A recuperação é feita pelo terminal com o estúdio parado.</p>'+button("backup","Criar backup")+'<div id="backup-result" role="status"></div></div>';
 }
 function stopPreview(){
   audio.pause();audio.removeAttribute("src");audio.load();listen.hidden=true;
   versionPicker.replaceChildren();
   syncSelect(versionPicker);
   updatePreview();
+  listen.dispatchEvent(new CustomEvent("studio-track",{detail:null}));
 }
 function preview(id,play=true){
   const v=at("versions",id);
@@ -254,6 +298,7 @@ function preview(id,play=true){
   listen.hidden=false;
   const src="/api/preview/"+encodeURIComponent(id);
   if(audio.getAttribute("src")!==src)audio.src=src;
+  listen.dispatchEvent(new CustomEvent("studio-track",{detail:{id:v.id,duration:v.duration}}));
   if(play)startPreview();
 }
 versionPicker.addEventListener("change",()=>preview(versionPicker.value));
@@ -286,18 +331,20 @@ seekControl.addEventListener("input",()=>{audio.currentTime=Number(seekControl.v
 muteControl.addEventListener("click",()=>{audio.muted=!audio.muted;});
 volumeControl.addEventListener("input",()=>{audio.volume=Number(volumeControl.value);if(audio.volume)audio.muted=false;});
 enhanceSelects(listen);
-function demoDetail(id){
+function demoDetail(id,updateRoute=true){
   const d=at("demos",id);
-  dialog(d.title,'<p class="muted">'+e(d.description||"Sem descrição.")+'</p><div class="section"><h3>Versões</h3>'+
-    versions(id).map(v=>'<div class="tool"><div class="topline"><strong>'+e(v.label)+' · '+duration(v.duration)+'</strong>'+button("listen","Ouvir versão",v.id)+'</div><details><summary>Informações do arquivo</summary>'+facts([["Importada em",dt(v.created)],["SHA-256",v.sha256],["ID da versão",v.id]])+'</details></div>').join("")+'</div><div class="actions">'+(!d.archived?button("import","Nova versão",id,"primary"):"")+button("archive",d.archived?"Restaurar":"Arquivar",id)+button("delete","Excluir",id,"danger")+'</div>');
+  if(updateRoute)window.history.pushState(null,"","#demos/"+encodeURIComponent(id)+"/versoes");
+  dialog(d.title,'<nav class="detail-crumb" aria-label="Localização"><ol><li>Biblioteca</li><li><a href="#demos" data-act="close">Demos</a></li><li aria-current="page">Versões</li></ol></nav><p class="muted">'+e(d.description||"Cada versão é uma gravação ou mix desta demo.")+'</p><div class="section"><h3>Versões</h3>'+
+    versions(id).map(v=>'<div class="tool"><div class="topline"><strong>'+e(v.label)+' · '+duration(v.duration)+'</strong>'+button("listen","Ouvir versão",v.id)+'</div><details><summary>Informações do arquivo</summary>'+facts([["Importada em",dt(v.created)],["SHA-256",v.sha256],["ID da versão",v.id]])+'</details></div>').join("")+'</div><div class="actions">'+(!d.archived?button("import","Nova versão",id,"primary"):"")+button("archive",d.archived?"Restaurar":"Arquivar",id)+button("delete","Excluir",id,"danger")+'</div>'+
+    (!d.archived?'<p class="soft">Arquivar retira a demo da seleção de novos convites e mantém as versões no acervo.</p>':""));
 }
 function importForm(id){
   const d=at("demos",id);
   dialog(d?"Nova versão · "+d.title:"Importar demo",forms("import",fileInput+(d?'<input type="hidden" name="demo_id" value="'+e(id)+'">':textInput("Título","title","","required maxlength=180")+'<label>Descrição (opcional)<textarea name="description" maxlength="1500" rows="2"></textarea></label>')+
-    textInput("Versão","label","v"+(d?versions(id).length+1:1),"required maxlength=80"),"Importar"));
+    textInput("Versão","label","v"+(d?versions(id).length+1:1),"required maxlength=80")+'<small>Use um nome curto para identificar a gravação ou o mix.</small>',"Importar"));
 }
-function recipientForm(returnVersion=""){
-  dialog("Adicionar destinatário",forms("recipient",'<input type="hidden" name="returnVersion" value="'+e(returnVersion)+'">'+textInput("Nome ou identificação","name","","required maxlength=180")+
+function recipientForm(){
+  dialog("Adicionar destinatário",forms("recipient",textInput("Nome ou identificação","name","","required maxlength=180")+
     textInput("E-mail (opcional)","email","","type=email maxlength=254"),"Adicionar"));
 }
 function playlistForm(id){
@@ -307,30 +354,338 @@ function playlistForm(id){
   const boxes=ordered.map(d=>'<div class="topline"><label class="check"><input name="items" type="checkbox" value="'+e(d.id)+'" '+(selected.includes(d.id)?"checked":"")+'>'+e(d.title)+'</label>'+button("move-up","Subir",d.id)+'</div>').join("");
   dialog(p?"Editar playlist":"Nova playlist",forms("playlist",'<input type="hidden" name="id" value="'+e(id)+'">'+textInput("Título","title",p?.title||"","required maxlength=180")+'<fieldset><legend>Demos em ordem de reprodução</legend><div class="choices">'+boxes+'</div></fieldset>',"Salvar playlist"));
 }
-function shareForm(version="",recipient=""){
-  const demos=state.demos.filter(d=>!d.archived);
-  if(!state.recipients.length||!demos.length){
-    if(version&&!state.recipients.length){recipientForm(version);return;}
-    dialog("Criar compartilhamento","<p>Escolha quem vai ouvir e qual faixa enviar.</p><div class='actions section'>"+(!state.recipients.length?button("new-recipient","Adicionar destinatário"):"")+(!demos.length?button("import","Importar demo"):"")+"</div>");return;
+const shareSteps = [["content","Conteúdo"],["recipient","Destinatário"],["access","Acesso"],["review","Revisão"]];
+const shareMethods = {
+  link: "Quem tiver o link individual pode entrar sem verificação de identidade.",
+  code: "A pessoa precisa do link e de um código fixo que você fornece.",
+  email: "A sala envia um código temporário ao e-mail autorizado.",
+  google: "A pessoa entra com a conta Google vinculada ao e-mail autorizado."
+};
+const shareProcessing = "O estúdio está preparando, marcando, validando e enviando as cópias para a sala de escuta.";
+let shareDraft = null;
+
+function shareBreadcrumb(current){
+  return '<nav aria-label="Localização do convite" class="share-breadcrumb"><ol><li>Administração</li><li>Convites</li><li aria-current="page">'+e(current)+'</li></ol></nav>';
+}
+function trackLabel(v){
+  const demo=at("demos",v.demo_id);
+  return demo?demo.title+" · "+v.label:v.label;
+}
+function shareTrackIds(draft){
+  const active = state.demos.filter(d=>!d.archived);
+  const expanded = draft.playlists.flatMap(id=>state.playlistItems.filter(item=>item.playlist_id===id)
+    .map(item=>active.some(d=>d.id===item.demo_id)?versions(item.demo_id)[0]?.id:null).filter(Boolean));
+  return [...new Set([...draft.versions,...expanded])];
+}
+function shareTrackList(ids){
+  return ids.length?'<ul class="share-track-list">'+ids.map(id=>'<li>'+e(trackLabel(at("versions",id)))+'</li>').join("")+'</ul>':"";
+}
+function shareSummary(draft){
+  const recipient = at("recipients",draft.recipient);
+  return {
+    recipient:recipient?.name, email:shareNeedsEmail(draft.mode)?recipient?.email:"",
+    mode:draft.mode, maxPlays:draft.maxPlays, maxSessions:draft.maxSessions, sessionMinutes:draft.sessionMinutes,
+    expiresAt:draft.expiresAt, allowSeek:draft.allowSeek, trackIds:shareTrackIds(draft),
+  };
+}
+function savedShareSummary(s){
+  return {
+    recipient:s.recipient, email:s.email, mode:s.mode, maxPlays:s.max_plays, maxSessions:s.max_sessions,
+    sessionMinutes:s.session_minutes, expiresAt:s.expires_at, allowSeek:s.allow_seek,
+    trackIds:(state.shareTracks||[]).filter(item=>item.share_id===s.id && at("versions",item.version_id)).map(item=>item.version_id),
+  };
+}
+function shareFacts(summary){
+  return facts([["Destinatário",summary.recipient],...(summary.email?[["E-mail autorizado",summary.email]]:[]),
+    ["Modalidade",modeName(summary.mode)],["Reproduções",summary.maxPlays?summary.maxPlays+" reproduções":"Ilimitadas"],
+    ["Sessões simultâneas",summary.maxSessions],["Duração da sessão",summary.sessionMinutes+" min"],
+    ["Busca na faixa",summary.allowSeek?"Permitida":"Desativada"],["Expiração",dt(summary.expiresAt)]]);
+}
+function shareNeedsEmail(mode){
+  return mode==="email"||mode==="google";
+}
+function shareCode(code="",locked=false){
+  return textInput("Código a fornecer ao destinatário","code",code,
+    "type=password required minlength=6 maxlength=64 autocomplete=new-password"+(locked?" readonly":""))+
+    '<p class="share-hint">'+(locked?"A nova tentativa usa o mesmo código do rascunho.":"Use de 6 a 64 caracteres e envie o código por um canal separado do link.")+'</p>';
+}
+function shareForm(version=""){
+  const hasTracks=state.demos.some(d=>!d.archived && versions(d.id).length);
+  if(!hasTracks){
+    dialog("Criar convite",'<div class="share-detail">'+shareBreadcrumb("Novo convite")+
+      '<p>Importe uma demo para escolher a primeira versão do convite.</p><div class="actions">'+button("import","Importar demo","","primary")+'</div></div>');
+    return;
   }
-  const boxes=demos.flatMap(d=>versions(d.id).map(v=>'<label class="check"><input type="checkbox" name="versions" value="'+e(v.id)+'" '+(v.id===version?'checked':'')+'>'+e(d.title+" · "+v.label)+'</label>')).join("");
-  const lists=state.playlists.map(p=>'<label class="check"><input type="checkbox" name="playlists" value="'+e(p.id)+'">'+e(p.title)+'</label>').join("");
-  dialog("Criar compartilhamento",forms("share",'<label>Destinatário<select name="recipient">'+state.recipients.map(r=>option(r.id,r.name+(r.email?" · "+r.email:""),r.id===recipient)).join("")+'</select></label>'+
-    '<label>Modalidade<select name="mode">'+["link","code","email"].map(i=>option(i,modeName(i))).join("")+'</select></label><fieldset><legend>Versões</legend><div class="choices">'+boxes+'</div></fieldset>'+
-    (lists?'<fieldset><legend>Playlists · versão ativa mais recente</legend><div class="choices">'+lists+'</div></fieldset>':'')+
-    '<details class="access-options"><summary>Ajustar validade e limites</summary><div>'+textInput("Expiração (opcional, hora local)","expiresAt","","type=datetime-local")+'<div class="two">'+textInput("Reproduções (vazio = ilimitadas)","maxPlays","","type=number min=1 max=10000")+
-    textInput("Sessões simultâneas","maxSessions","1","type=number min=1 max=10 required")+'</div>'+textInput("Duração máxima da sessão (minutos)","sessionMinutes","60","type=number min=1 max=1440 required")+
-    '<label class="check"><input type="checkbox" name="allowSeek" checked> Permitir busca na faixa</label></div></details><small>Na próxima etapa, você confirma a publicação para gerar o link.</small>',"Continuar"));
+  shareDraft={
+    step:0, versions:version?[version]:[], playlists:[], filter:"", listOpen:false,
+    recipient:state.recipients.length===1?state.recipients[0].id:"", adding:!state.recipients.length, name:"", email:"",
+    mode:"link", expiresAt:"", maxPlays:"", maxSessions:"1", sessionMinutes:"60", allowSeek:true,
+    advanced:false, code:"", requestId:"", draftId:"", pending:false,
+  };
+  showShareStep();
+}
+function shareContent(draft){
+  const matches = text=>text.toLocaleLowerCase("pt-BR").includes(draft.filter.trim().toLocaleLowerCase("pt-BR"));
+  const cards=state.demos.filter(d=>!d.archived).flatMap(d=>versions(d.id).map(v=>{
+    const title=trackLabel(v);
+    return '<label class="check share-version" data-share-version data-title="'+e(title)+'" '+(matches(title)?"":"hidden")+
+      '><input type="checkbox" name="versions" aria-label="'+e(title)+'" value="'+e(v.id)+'" '+(draft.versions.includes(v.id)?"checked":"")+
+      '><span><strong>'+e(d.title)+'</strong><span>'+e(v.label)+'</span></span><small aria-hidden="true">'+duration(v.duration)+'</small></label>';
+  })).join("");
+  const lists=state.playlists.filter(p=>shareTrackIds({versions:[],playlists:[p.id]}).length).map(p=>
+    '<label class="check share-version"><input type="checkbox" name="playlists" value="'+e(p.id)+'" '+(draft.playlists.includes(p.id)?"checked":"")+'><span>'+e(p.title)+'</span></label>').join("");
+  return '<div class="share-content-controls">'+textInput("Buscar versões","filter",draft.filter,'type=search placeholder="Título ou versão"')+
+    '<p class="share-selection" data-share-count role="status"></p></div><fieldset class="share-fieldset"><legend class="share-sr">Versões disponíveis</legend>'+
+    '<div class="share-versions">'+cards+'</div><p class="share-hint" data-share-no-match hidden>Nenhuma versão corresponde à busca.</p></fieldset>'+
+    (lists?'<details class="share-disclosure" '+(draft.listOpen?"open":"")+'><summary>Incluir playlists</summary><p class="share-hint">Inclui a versão mais recente de cada demo ativa na playlist.</p><div class="share-versions">'+lists+'</div></details>':"");
+}
+function shareRecipient(draft){
+  const existing = state.recipients.length?
+    '<label>Destinatário<select name="recipient">'+option("","Selecione uma pessoa",!draft.recipient)+
+    state.recipients.map(r=>option(r.id,r.name+(r.email?" · "+r.email:""),r.id===draft.recipient)).join("")+'</select></label>':"";
+  if(!draft.adding){
+    return existing+'<div class="actions">'+button("share-add-recipient","Cadastrar destinatário")+'</div>';
+  }
+  return '<div class="share-fields">'+textInput("Nome ou identificação","name",draft.name,"required maxlength=180")+
+    textInput("E-mail (opcional)","email",draft.email,"type=email maxlength=254 autocomplete=email")+
+    '</div><p class="share-hint">O e-mail é necessário para usar código por e-mail ou acesso com Google.</p>'+
+    (existing?'<div class="actions">'+button("share-select-recipient","Escolher pessoa já cadastrada")+'</div>':"");
+}
+function shareAccess(draft){
+  const methods = Object.entries(shareMethods).map(([mode,description])=>
+    '<label class="share-method"><input type="radio" name="mode" value="'+mode+'" aria-label="'+modeName(mode)+
+    '" aria-describedby="share-method-'+mode+'" '+(draft.mode===mode?"checked":"")+'><span><strong>'+modeName(mode)+
+    '</strong><span id="share-method-'+mode+'">'+description+'</span></span></label>').join("");
+  return '<fieldset class="share-fieldset"><legend class="share-sr">Modalidade de acesso</legend><div class="share-methods">'+methods+
+    '</div><p class="share-hint share-method-note" data-share-method-note></p></fieldset>'+
+    '<details class="share-disclosure" '+(draft.advanced?"open":"")+'><summary>Ajustar validade e limites</summary>'+
+    '<div class="share-fields">'+textInput("Expiração (horário local)","expiresAt",draft.expiresAt,"type=datetime-local")+
+    textInput("Limite de reproduções","maxPlays",draft.maxPlays,'type=number min=1 max=10000 placeholder="Ilimitadas"')+
+    textInput("Sessões simultâneas","maxSessions",draft.maxSessions,"type=number min=1 max=10 required")+
+    textInput("Duração da sessão (minutos)","sessionMinutes",draft.sessionMinutes,"type=number min=1 max=1440 required")+
+    '</div><label class="check share-seek"><input type="checkbox" name="allowSeek" '+(draft.allowSeek?"checked":"")+
+    '>Permitir busca na faixa</label><p class="share-hint">Uma reprodução conta ao começar a escuta. Pausar e retomar na mesma sessão mantém a reprodução. Limite sessões simultâneas para controlar quantos acessos podem ficar abertos ao mesmo tempo. Ao expirar, o convite deixa de dar acesso.</p></details>';
+}
+function shareReview(draft){
+  const summary=shareSummary(draft);
+  return '<div class="share-review"><div><h4>Versões autorizadas</h4>'+shareTrackList(summary.trackIds)+
+    '</div><div>'+shareFacts(summary)+'</div></div>'+
+    (draft.mode==="code"?'<div class="share-code">'+shareCode(draft.code,!!draft.draftId)+'</div>':"")+
+    '<p class="share-hint">Cada versão recebe uma marca individual vinculada a este convite. A cópia é validada antes de ficar disponível na sala.</p>';
+}
+function shareSidebar(draft){
+  const recipient=at("recipients",draft.recipient);
+  return '<section class="share-summary" aria-label="Resumo do convite"><h4>Seu convite</h4><dl>'+
+    '<dt>Conteúdo</dt><dd data-share-side-count>'+shareCount(shareTrackIds(draft).length)+'</dd>'+
+    (draft.step>0 && recipient?'<dt>Destinatário</dt><dd>'+e(recipient.name)+'</dd>':"")+
+    (draft.step===2?'<dt>Modalidade</dt><dd data-share-side-mode>'+modeName(draft.mode)+'</dd>':"")+
+    '</dl></section>';
+}
+function showShareStep(error=""){
+  const draft=shareDraft;
+  const [step,title]=shareSteps[draft.step];
+  const descriptions=[
+    "Selecione até 20 versões para este convite.",
+    draft.adding?"Cadastre a pessoa que vai receber o link.":"Escolha quem vai receber o link.",
+    "Defina como a pessoa entra na sala de escuta.",
+    "Confira as versões e as condições de acesso."
+  ];
+  const stepper='<ol class="share-stepper" aria-label="Etapas do convite">'+shareSteps.map(([id,label],index)=>{
+    const current=index===draft.step, finished=index<draft.step;
+    const indicator='<span class="share-step-number" aria-hidden="true">'+(finished?'✓':index+1)+'</span><span>'+label+'</span>';
+    return '<li '+(current?'aria-current="step"':"")+' class="'+(finished?"share-step-complete":"")+'">'+
+      (finished&&!draft.draftId?'<button type="button" data-act="share-step" data-id="'+index+'" aria-label="'+label+', concluída">'+indicator+'</button>':
+        '<span class="share-step-label">'+indicator+(finished?'<span class="share-sr">, concluída</span>':"")+'</span>')+'</li>';
+  }).join("")+'</ol>';
+  const action=draft.step===3?(draft.draftId?"Tentar publicar novamente":"Marcar, validar e publicar"):
+    draft.step===1&&draft.adding?"Cadastrar e selecionar":"Continuar";
+  dialog("Criar convite",'<div class="share-flow">'+shareBreadcrumb("Novo convite")+stepper+
+    '<form data-form="share-wizard"><section class="share-step'+(draft.step===3?" share-step-review":"")+'" data-share-step="'+step+
+    '" aria-labelledby="share-step-title"><div class="share-step-body"><h3 id="share-step-title" tabindex="-1">'+title+
+    '</h3><p class="share-step-intro">'+descriptions[draft.step]+'</p>'+
+    [shareContent,shareRecipient,shareAccess,shareReview][draft.step](draft)+'</div>'+
+    (draft.step===3?"":shareSidebar(draft))+'</section><div class="share-footer"><div class="error" role="alert" tabindex="-1"></div>'+
+    '<div class="share-progress" data-share-progress hidden><span class="share-spinner" aria-hidden="true"></span>'+
+    '<div><strong data-share-status></strong><p data-share-progress-detail></p></div></div><div class="share-sr" role="status" data-share-live></div><div class="share-footer-actions">'+
+    (draft.draftId?button("close","Voltar ao estúdio"):draft.step?button("share-step","Voltar",String(draft.step-1)):"<span></span>")+
+    '<button class="primary">'+action+'</button></div></div></form></div>');
+  const form=modal.querySelector("[data-form=share-wizard]");
+  if(draft.step===0)updateShareContent(form);
+  if(draft.step===2)updateShareMethod(form);
+  modal.scrollTop=0;
+  modal.querySelector("#share-step-title").focus({preventScroll:true});
+  if(error)shareError(form,error);
+}
+function shareCount(n){
+  return n===1?"1 versão selecionada":n+" versões selecionadas";
+}
+function readShareStep(form){
+  const draft=shareDraft,raw=new FormData(form);
+  switch(draft.step){
+    case 0:
+      Object.assign(draft,{versions:raw.getAll("versions"),playlists:raw.getAll("playlists"),filter:raw.get("filter"),
+        listOpen:!!form.querySelector("details[open]")});
+      break;
+    case 1:
+      if(draft.adding)Object.assign(draft,{name:raw.get("name"),email:raw.get("email")});
+      else draft.recipient=raw.get("recipient");
+      break;
+    case 2:
+      Object.assign(draft,Object.fromEntries(raw),{allowSeek:raw.has("allowSeek"),advanced:!!form.querySelector("details[open]")});
+      break;
+    case 3:
+      if(raw.has("code"))draft.code=raw.get("code");
+      break;
+  }
+}
+function updateShareContent(form){
+  const draft=shareDraft, term=draft.filter.trim().toLocaleLowerCase("pt-BR");
+  let matches=0;
+  for(const row of form.querySelectorAll("[data-share-version]")){
+    row.hidden=!row.dataset.title.toLocaleLowerCase("pt-BR").includes(term);
+    if(!row.hidden)matches++;
+  }
+  form.querySelector("[data-share-no-match]").hidden=!!matches;
+  const label=shareCount(shareTrackIds(draft).length);
+  form.querySelector("[data-share-count]").textContent=label;
+  form.querySelector("[data-share-side-count]").textContent=label;
+}
+function updateShareMethod(form){
+  const draft=shareDraft, email=at("recipients",draft.recipient)?.email;
+  const note=form.querySelector("[data-share-method-note]");
+  let message="";
+  if(shareNeedsEmail(draft.mode))message=email?"O e-mail autorizado é "+email+".":"Volte à etapa Destinatário e escolha uma pessoa com e-mail.";
+  if(draft.mode==="google" && email)message+=" Requer configuração do Google na distribuição.";
+  note.textContent=message;
+  form.querySelector("[data-share-side-mode]").textContent=modeName(draft.mode);
+}
+function shareError(form,message){
+  const error=form.querySelector(".error");
+  error.textContent=message;
+  if(message)error.focus();
+}
+function shareBusy(form,title="",detail=""){
+  form.querySelector("[data-share-progress]").hidden=!title;
+  form.querySelector("[data-share-status]").textContent=title;
+  form.querySelector("[data-share-progress-detail]").textContent=detail;
+  form.querySelector("[data-share-live]").textContent=[title,detail].filter(Boolean).join(". ");
+  for(const button of modal.querySelectorAll("button"))button.disabled=!!title;
+  form.querySelector(".share-step").inert=!!title;
+}
+async function advanceShare(form){
+  const draft=shareDraft;
+  if(!draft||draft.pending)return;
+  readShareStep(form);
+  shareError(form,"");
+  if(draft.step===0){
+    const count=shareTrackIds(draft).length;
+    if(!count||count>20)return shareError(form,count?"Selecione no máximo 20 versões.":"Selecione pelo menos uma versão ou playlist com faixas ativas.");
+  }
+  if(draft.step===1){
+    if(draft.adding){
+      if(!draft.name.trim())return shareError(form,"Informe o nome ou a identificação da pessoa.");
+      draft.pending=true;
+      shareBusy(form,"Cadastrando destinatário");
+      try{
+        const person={name:draft.name.trim(),email:draft.email.trim()};
+        const result=await api("recipient",person);
+        if(shareDraft!==draft)return;
+        const saved={id:result.id,...person};
+        state.recipients=[...state.recipients,saved].sort((a,b)=>a.name.localeCompare(b.name,"pt-BR"));
+        draft.recipient=saved.id;
+        draft.adding=false;
+        draft.name=draft.email="";
+        if(panel===2)draw();
+        showShareStep();
+      }catch(error){
+        shareBusy(form);
+        shareError(form,error.message);
+      }finally{draft.pending=false;}
+      return;
+    }
+    if(!at("recipients",draft.recipient))return shareError(form,"Selecione o destinatário do convite.");
+  }
+  if(draft.step===2){
+    if(shareNeedsEmail(draft.mode)&&!at("recipients",draft.recipient)?.email){
+      return shareError(form,"Esta modalidade exige um e-mail autorizado. Volte e selecione ou cadastre outro destinatário.");
+    }
+    if(draft.expiresAt&&!(new Date(draft.expiresAt).getTime()>Date.now())){
+      return shareError(form,"Escolha uma data e hora futuras para a expiração.");
+    }
+  }
+  if(draft.step<3){
+    draft.step++;
+    showShareStep();
+    return;
+  }
+  if(draft.mode==="code"&&(draft.code.trim()!==draft.code||[...draft.code].length<6)){
+    return shareError(form,"Use um código de 6 a 64 caracteres, sem espaços nas extremidades.");
+  }
+  draft.pending=true;
+  try{
+    if(!draft.draftId){
+      shareBusy(form,"Salvando rascunho");
+      const {recipient,mode,maxPlays,maxSessions,sessionMinutes,allowSeek}=draft;
+      draft.requestId ||= crypto.randomUUID();
+      const result=await api("share",{id:draft.requestId,recipient,mode,versions:shareTrackIds(draft),maxPlays,maxSessions,sessionMinutes,allowSeek,
+        expiresAt:draft.expiresAt?new Date(draft.expiresAt).toISOString():""});
+      draft.draftId=result.id;
+    }
+    shareBusy(form,"Processando publicação",shareProcessing);
+    const result=await api("publish",{id:draft.draftId,...(draft.mode==="code"?{code:draft.code}:{})});
+    if(shareDraft!==draft)return;
+    showLink(result,shareSummary(draft));
+    refresh().catch(error=>toast(error.message));
+  }catch(error){
+    if(shareDraft===draft&&modal.open){
+      draft.pending=false;
+      showShareStep(error.message);
+      if(draft.draftId)refresh().catch(refreshError=>toast(refreshError.message));
+    }
+  }finally{draft.pending=false;}
+}
+function moveShareStep(index){
+  if(!shareDraft||shareDraft.pending||shareDraft.draftId||index<0||index>=shareDraft.step)return;
+  readShareStep(modal.querySelector("[data-form=share-wizard]"));
+  shareDraft.step=index;
+  showShareStep();
+}
+function switchShareRecipient(adding){
+  if(!shareDraft||shareDraft.pending||shareDraft.step!==1)return;
+  readShareStep(modal.querySelector("[data-form=share-wizard]"));
+  shareDraft.adding=adding;
+  showShareStep();
 }
 function shareDetail(id){
-  const s=at("shares",id);
-  dialog(s.recipient,facts([["Estado",statusName(s.status)],["Modalidade",modeName(s.mode)],...(s.email?[["E-mail",s.email]]:[]),["Reproduções",s.max_plays||"Ilimitadas"],["Sessões simultâneas",s.max_sessions],["Duração da sessão",s.session_minutes+" min"],["Busca na faixa",s.allow_seek?"Permitida":"Desativada"],["Expiração",dt(s.expires_at)],["Criado em",dt(s.created)],["Identificador",s.id]])+
-    (s.status==="draft"?forms("publish",'<input type="hidden" name="id" value="'+e(id)+'">'+(s.mode==="code"?textInput("Código a fornecer ao destinatário","code","","type=password required minlength=6 maxlength=64 autocomplete=off"):""),"Marcar, validar e publicar"):"")+
-    '<div class="actions section">'+(s.status==="active"?button("link","Exibir link",id,"primary"):"")+(s.status!=="revoked"?button("confirm-revoke","Revogar",id,"danger"):"")+'</div>');
+  const s=at("shares",id), summary=savedShareSummary(s);
+  dialog(s.recipient,'<div class="share-detail">'+shareBreadcrumb("Detalhes do convite")+
+    '<div class="share-review"><div><h3>'+statusName(s.status)+'</h3>'+shareTrackList(summary.trackIds)+'</div><div>'+shareFacts(summary)+'</div></div>'+
+    '<details class="share-disclosure"><summary>Informações do convite</summary>'+facts([["Criado em",dt(s.created)],["Identificador",s.id]])+'</details>'+
+    (s.status==="draft"?forms("publish",'<input type="hidden" name="id" value="'+e(id)+'">'+(s.mode==="code"?shareCode():""),"Marcar, validar e publicar"):"")+
+    '<div class="actions">'+(s.status==="active"?button("link","Exibir link",id,"primary"):"")+
+    (s.status!=="revoked"?button("confirm-revoke","Revogar",id,"danger"):"")+'</div></div>');
 }
-function showLink(result){
-  dialog("Link individual",'<label>Envie este link ao destinatário<input id="share-url" readonly value="'+e(result.url)+'"></label><div class="actions section">'+button("copy","Copiar link","","primary")+'</div>');
+function showLink(result,summary){
+  shareDraft=null;
+  dialog("Convite publicado",'<div class="share-result">'+shareBreadcrumb("Convite publicado")+
+    '<p>Envie o link individual ao destinatário.'+(summary.mode==="code"?" Envie o código fixo por outro canal.":"")+'</p>'+
+    '<div class="share-link"><label>Link do convite<input id="share-url" readonly spellcheck="false" value="'+e(result.url)+'"></label>'+
+    button("copy","Copiar link","","primary")+'</div><div class="share-copy-feedback" role="status"></div>'+
+    '<div class="share-review"><div><h3>Versões autorizadas</h3>'+shareTrackList(summary.trackIds)+'</div><div>'+shareFacts(summary)+'</div></div></div>');
+  modal.querySelector("#share-url").focus({preventScroll:true});
 }
+async function copyShareLink(){
+  const input=modal.querySelector("#share-url"),feedback=modal.querySelector(".share-copy-feedback");
+  try{
+    await navigator.clipboard.writeText(input.value);
+    feedback.textContent="Link copiado.";
+  }catch{
+    input.select();
+    feedback.textContent="O link foi selecionado. Use o comando de copiar do navegador.";
+  }
+}
+modal.addEventListener("cancel",event=>{if(shareDraft?.pending)event.preventDefault();});
+modal.addEventListener("close",()=>{if(!modal.open)shareDraft=null;});
 async function loadHistory(older=false){
   const id=selectedHistory;
   if(!id)return;
@@ -343,10 +698,10 @@ document.addEventListener("click",async event=>{
   const el=event.target.closest("[data-act]");if(!el)return;
   const act=el.dataset.act,id=el.dataset.id;
   try{
-    if(act==="close")modal.close();
+    if(act==="close"){event.preventDefault();if(!shareDraft?.pending)modal.close();}
     else if(act==="show-menu"){drawer.innerHTML=navigation(true);drawer.showModal();drawer.querySelector('[aria-current="page"]').focus();}
     else if(act==="hide-menu"){drawer.close();}
-    else if(act==="nav"){if(drawer.open)drawer.close();panel=Number(id);draw();const title=root.querySelector("h1");title.tabIndex=-1;title.focus();}
+    else if(act==="nav"){if(drawer.open)drawer.close();navigateTo(Number(id));}
     else if(act==="sub"){sub=id;filter="";draw();}
     else if(act==="import")importForm(id);
     else if(act==="listen"){if(modal.open)modal.close();preview(id);}
@@ -355,13 +710,17 @@ document.addEventListener("click",async event=>{
     else if(act==="share-track")shareForm(id);
     else if(act==="detail")demoDetail(id);
     else if(act==="new-recipient")recipientForm();
+    else if(act==="recipient-detail")recipientDetail(id);
     else if(act==="edit-playlist")playlistForm(id);
     else if(act==="new-share")shareForm();
     else if(act==="share-detail")shareDetail(id);
+    else if(act==="share-step")moveShareStep(Number(id));
+    else if(act==="share-add-recipient")switchShareRecipient(true);
+    else if(act==="share-select-recipient")switchShareRecipient(false);
     else if(act==="more-history")await loadHistory(true);
     else if(act==="move-up"){const row=el.parentElement;if(row.previousElementSibling)row.parentElement.insertBefore(row,row.previousElementSibling);}
-    else if(act==="link")showLink(await api("link",{id}));
-    else if(act==="copy"){const input=document.querySelector("#share-url");input.select();await navigator.clipboard.writeText(input.value);toast("Link copiado.");}
+    else if(act==="link")showLink(await api("link",{id}),savedShareSummary(at("shares",id)));
+    else if(act==="copy")await copyShareLink();
     else if(act==="logout"){await api("logout",{});state=null;report=null;csrf="";remoteHistory=null;selectedHistory="";login();}
     else if(act==="archive"){await api("demo",{id,action:"archive"});modal.close();await refresh();}
     else if(act==="delete" || act==="confirm-revoke"){
@@ -375,6 +734,18 @@ document.addEventListener("click",async event=>{
   }finally{el.disabled=false;}
 });
 document.addEventListener("input",event=>{if(event.target.id==="search"){filter=event.target.value;document.querySelector("#library-rows").innerHTML=libraryRows();}});
+document.addEventListener("input",event=>{
+  const input=event.target,form=input.form;
+  if(!shareDraft||form?.dataset.form!=="share-wizard")return;
+  if(shareDraft.step===0&&["filter","versions","playlists"].includes(input.name)){
+    readShareStep(form);
+    updateShareContent(form);
+  }
+  if(shareDraft.step===2&&input.name==="mode"){
+    readShareStep(form);
+    updateShareMethod(form);
+  }
+});
 document.addEventListener("change",event=>{
   const input=event.target;
   if(input.type==="file"){
@@ -388,8 +759,10 @@ document.addEventListener("change",event=>{if(event.target.id==="history-share")
 document.addEventListener("submit",async event=>{
   const f=event.target.closest("form[data-form]");if(!f)return;event.preventDefault();
   const operation=f.dataset.form,raw=new FormData(f),data=Object.fromEntries(raw);
+  if(operation==="share-wizard"){await advanceShare(f);return;}
   const submit=f.querySelector("button.primary"),err=f.querySelector(".error"),busy=f.querySelector(".busy");
-  submit.disabled=true;err.textContent="";busy.textContent=({publish:"Preparando as cópias e validando a marca antes da distribuição…",import:"Importando e analisando o áudio…",investigate:"Analisando o arquivo…"}[operation]||"");
+  if(submit.disabled)return;
+  submit.disabled=true;err.textContent="";busy.textContent=({publish:shareProcessing,import:"Importando e analisando o áudio…",investigate:"Analisando o arquivo…"}[operation]||"");
   try{
     let result;
     if(operation==="import"||operation==="investigate"){
@@ -400,18 +773,15 @@ document.addEventListener("submit",async event=>{
       result=await api(operation,undefined,{"X-Studio-Metadata":btoa(String.fromCharCode(...bytes))},file);
     }else{
       if(operation==="playlist")data.items=raw.getAll("items");
-      if(operation==="share"){data.versions=raw.getAll("versions");data.playlists=raw.getAll("playlists");data.allowSeek=raw.has("allowSeek");data.expiresAt=data.expiresAt?new Date(data.expiresAt).toISOString():"";}
       result=await api(operation,data);
     }
     if(operation==="login")csrf=result.csrf;
     if(operation==="investigate")report=result;
     if(modal.open)modal.close();
     await refresh();
-    if(operation==="publish")showLink(result);
-    else if(operation==="import"){panel=0;sub="ativas";filter="";draw();preview(result.id,false);toast("Demo importada. Aperte play para ouvir.");}
-    else if(operation==="recipient"&&data.returnVersion)shareForm(data.returnVersion,result.id);
-    else if(operation==="share")shareDetail(result.id);
+    if(operation==="publish")showLink(result,savedShareSummary(at("shares",data.id)));
+    else if(operation==="import"){sub="ativas";filter="";navigateTo(0,false);preview(result.id,false);toast("Demo importada. Aperte play para ouvir.");}
     else if(operation!=="login" && operation!=="investigate")toast("Alterações salvas.");
   }catch(error){err.textContent=error.message;}finally{busy.textContent="";submit.disabled=false;}
 });
-refresh().catch(err=>{if(!state)login();else toast(err.message);});
+refresh().then(restoreDetails).catch(err=>{if(!state)login();else toast(err.message);});

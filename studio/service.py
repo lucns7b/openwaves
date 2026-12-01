@@ -67,6 +67,7 @@ class Studio:
             "playlistItems": s.rows("SELECT * FROM playlist_items ORDER BY position"),
             "recipients": s.rows("SELECT * FROM recipients ORDER BY name"),
             "shares": s.rows("SELECT * FROM shares ORDER BY created DESC, rowid DESC"),
+            "shareTracks": s.rows("SELECT share_id,version_id,position FROM share_tracks ORDER BY share_id,position"),
             "history": s.rows("SELECT * FROM history ORDER BY id DESC LIMIT 200"),
         }
 
@@ -148,8 +149,14 @@ class Studio:
     def share(self, data):
         recipient = self.store.one("SELECT * FROM recipients WHERE id=?", (field(data,"recipient"),))
         mode = field(data,"mode")
-        if mode not in {"link","code","email"} or (mode == "email" and not recipient["email"]):
+        email = recipient["email"] if mode in {"email", "google"} else ""
+        if mode not in {"link","code","email","google"}:
             raise Invalid("A modalidade precisa de um destinatário compatível.")
+        if mode in {"email", "google"} and not email:
+            raise Invalid("Esta modalidade exige um destinatário com e-mail.")
+        share_id = field(data, "id", 36, True) or uid()
+        if not re.fullmatch("[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}", share_id):
+            raise Invalid("Identificador do convite inválido.")
         expires = field(data,"expiresAt",40,True) or None
         if expires:
             try:
@@ -175,12 +182,21 @@ class Studio:
         versions = list(dict.fromkeys(versions))
         if not 1 <= len(versions) <= 20:
             raise Invalid("Escolha de 1 a 20 versões por compartilhamento.")
-        share_id = uid()
+        spec = (recipient["id"], recipient["name"], email, mode, expires, limit, sessions, minutes, int(seek))
         with self.lock, self.store.connect() as db:
+            existing = db.execute("""SELECT recipient_id,recipient,email,mode,expires_at,max_plays,
+                max_sessions,session_minutes,allow_seek,status FROM shares WHERE id=?""", (share_id,)).fetchone()
+            if existing:
+                saved_versions = [row["version_id"] for row in db.execute(
+                    "SELECT version_id FROM share_tracks WHERE share_id=? ORDER BY position", (share_id,))]
+                if tuple(existing) != (*spec, existing["status"]) or saved_versions != versions:
+                    raise Invalid("Este rascunho foi salvo com outras definições. Abra-o em Convites.")
+                if existing["status"] == "revoked":
+                    raise Invalid("Este convite já foi revogado.")
+                return {"id": share_id}
             db.execute("""INSERT INTO shares(id,recipient_id,recipient,email,mode,expires_at,max_plays,
                 max_sessions,session_minutes,allow_seek,created) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
-                (share_id,recipient["id"],recipient["name"],recipient["email"] if mode == "email" else "",
-                 mode,expires,limit,sessions,minutes,int(seek),now()))
+                (share_id,*spec,now()))
             for pos, version in enumerate(versions):
                 if not db.execute("""SELECT v.id FROM versions v JOIN demos d ON d.id=v.demo_id
                                     WHERE v.id=? AND d.archived=0""",(version,)).fetchone():
@@ -253,7 +269,7 @@ class Studio:
             request = dict(id=ident,token=self.store.token(ident),recipient=share["recipient"],mode=share["mode"],
                 expiresAt=share["expires_at"],maxPlays=share["max_plays"],maxSessions=share["max_sessions"],
                 sessionMinutes=share["session_minutes"],allowSeek=bool(share["allow_seek"]),tracks=metadata)
-            if share["mode"] == "email":
+            if share["mode"] in {"email", "google"}:
                 request["email"] = share["email"]
             if share["mode"] == "code":
                 request["code"] = code

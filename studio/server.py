@@ -50,7 +50,7 @@ class Handler(BaseHTTPRequestHandler):
         super().setup()
         self.connection.settimeout(60)
 
-    def reply(self,status,payload,media="application/json; charset=utf-8",cookie=None):
+    def reply(self,status,payload,media="application/json; charset=utf-8",cookie=None,style_nonce=None):
         body = json.dumps(payload,ensure_ascii=False).encode() if isinstance(payload,dict) else payload
         self.send_response(status)
         self.send_header("Content-Type",media)
@@ -59,7 +59,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options","nosniff")
         self.send_header("X-Robots-Tag","noindex, nofollow")
         self.send_header("Referrer-Policy","no-referrer")
-        self.send_header("Content-Security-Policy","default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+        styles = "style-src 'self'" + (f" 'nonce-{style_nonce}'" if style_nonce else "")
+        self.send_header("Content-Security-Policy",f"default-src 'self'; script-src 'self'; {styles}; connect-src 'self'; img-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
         if cookie:
             self.send_header("Set-Cookie",cookie)
         self.end_headers()
@@ -182,13 +183,28 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/room.webp":
                 self.reply(200,(PACKAGE.parent/"public"/"room.webp").read_bytes(),"image/webp")
                 return
-            assets = {"/":("index.html","text/html"),"/app.js":("app.js","application/javascript"),
-                      "/style.css":("style.css","text/css")}
+            assets = {"/":("index.html","text/html; charset=utf-8"),
+                      "/app.js":("app.js","application/javascript"),
+                      "/player.js":("player.js","application/javascript"),
+                      "/vendor/wavesurfer.js":("vendor/wavesurfer-8.1.1.min.js","application/javascript"),
+                      "/style.css":("style.css","text/css"),"/refinement.css":("refinement.css","text/css"),
+                      "/share.css":("share.css","text/css"),"/design-system":("components.html","text/html; charset=utf-8")}
+            for font in ("ibm-plex-sans-latin-400-normal", "ibm-plex-sans-latin-600-normal", "ibm-plex-mono-latin-400-normal"):
+                assets[f"/fonts/{font}.woff2"] = (f"fonts/{font}.woff2","font/woff2")
             if path in assets:
                 name, mime = assets[path]
-                self.reply(200,(PACKAGE/"static"/name).read_bytes(),mime + "; charset=utf-8")
+                content = (PACKAGE/"static"/name).read_bytes()
+                nonce = secrets.token_urlsafe(24) if path == "/" else None
+                if nonce:
+                    content = content.replace(b"__WAVE_STYLE_NONCE__",nonce.encode("ascii"))
+                self.reply(200,content,mime,style_nonce=nonce)
                 return
             csrf = self.session()
+            waveform = re.fullmatch(r"/api/waveform/([a-f0-9-]{36})", path)
+            if waveform:
+                track = studio.store.one("SELECT duration,peaks FROM versions WHERE id=?", (waveform[1],))
+                self.reply(200,{"duration":track["duration"],"peaks":json.loads(track["peaks"])})
+                return
             preview = re.fullmatch(r"/api/preview/([a-f0-9-]{36})", path)
             if preview:
                 self.preview(preview[1])
