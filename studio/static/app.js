@@ -23,7 +23,11 @@ const paths = [
   '<path d="M3 7h5m4 0h9M3 17h9m4 0h5"/><circle cx="10" cy="7" r="2"/><circle cx="14" cy="17" r="2"/>'
 ];
 let state, csrf = "", panel = 0, sub = "ativas", filter = "", report = null, selectedHistory = "", remoteHistory = null;
+let activeDemoId = "", activeVersionDuration = 0;
 let noticeTimer;
+const speakerIcon = '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 10h4l5-4v12l-5-4H3z M16 9q4 3 0 6"/></svg>';
+const mutedIcon = '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 10h4l5-4v12l-5-4H3z M16 9l6 6m0-6-6 6"/></svg>';
+const playIcon = '<svg aria-hidden="true" class="play-glyph" viewBox="0 0 24 24"><path d="m8 5 11 7-11 7z"/></svg>';
 const e = v => String(v ?? "").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const icon = n => '<svg aria-hidden="true" viewBox="0 0 24 24">'+paths[n]+'</svg>';
 const brand = '<span class="brand"><i aria-hidden="true"><b></b><b></b><b></b><b></b></i>OpenWaves</span>';
@@ -208,8 +212,9 @@ function navigation(mobile=false){
 }
 function draw(){
   const content=[library,shares,recipients,accessHistoryView,forensics,settings][panel]();
+  const activeCount=String(state.demos.filter(d=>!d.archived).length).padStart(2,"0");
   root.innerHTML='<div class="layout"><aside class="sidebar">'+navigation()+'</aside>'+
-    '<main><header class="top"><button class="menu-trigger" data-act="show-menu" aria-controls="navigation" aria-haspopup="dialog"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"/></svg>Menu</button><span class="crumb">Estúdio <span aria-hidden="true">/</span> <b>'+panels[panel]+'</b></span></header><section class="page">'+content+'</section></main></div>';
+    '<main><header class="top"><button class="menu-trigger" data-act="show-menu" aria-controls="navigation" aria-haspopup="dialog"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"/></svg>Menu</button><span class="crumb">Estúdio <span aria-hidden="true">/</span> <b>'+panels[panel]+'</b></span><span class="top-meta">Acervo privado · '+activeCount+' demos</span></header><section class="page">'+content+'</section></main></div>';
   enhanceSelects(root);
 }
 function libraryRows(){
@@ -218,22 +223,30 @@ function libraryRows(){
     return list.map(p=>row(p.title,state.playlistItems.filter(i=>i.playlist_id===p.id).length+" demos",button("edit-playlist","Editar",p.id),0,["edit-playlist",p.id])).join("")||empty(0,"Nenhuma playlist","Agrupe demos para compartilhá-las na sequência escolhida.");
   }
   const list=state.demos.filter(d=>!!d.archived===(sub==="arquivadas") && d.title.toLocaleLowerCase().includes(filter.toLocaleLowerCase()));
-  return list.map(d=>{
+  if(!list.length){
+    return empty(0,filter?"Nenhum resultado":sub==="ativas"?"Sua biblioteca está vazia":"Nenhuma demo arquivada",filter?"Tente buscar por outro título.":sub==="ativas"?"Importe uma demo para criar sua primeira versão.":"As demos arquivadas aparecem aqui.");
+  }
+  const head='<div class="demo-table-head" aria-hidden="true"><span>#</span><span>Título</span><span>Versão principal</span><span class="col-dur">Duração</span><span class="col-act">Ações</span></div>';
+  return head+list.map((d,idx)=>{
     const vs=versions(d.id),v=vs[0];
     if(!v)return row(d.title,"Nenhuma versão",button("import","Adicionar versão",d.id));
-    return '<div class="record demo-row"><div class="record-main"><button class="play-demo" data-act="listen" data-id="'+e(v.id)+'" aria-label="Ouvir '+e(d.title)+'">▶</button><div>'+
-      button("listen",d.title,v.id,"track-title")+'<div class="sub">'+e(v.label)+' · '+duration(v.duration)+'</div></div></div><div class="actions">'+
-      (!d.archived?button("share-track","Compartilhar",v.id):"")+button("detail","Versões e detalhes",d.id)+'</div></div>';
-  }).join("")||empty(0,filter?"Nenhum resultado":sub==="ativas"?"Sua biblioteca está vazia":"Nenhuma demo arquivada",filter?"Tente buscar por outro título.":sub==="ativas"?"Importe uma demo para criar sua primeira versão.":"As demos arquivadas aparecem aqui.");
+    const num=String(idx+1).padStart(2,"0");
+    const countLabel=vs.length===1?"1 versão":vs.length+" versões";
+    const meta=d.description?countLabel+" · "+d.description:countLabel;
+    const playing=activeDemoId===d.id;
+    return '<div class="demo-row'+(playing?' is-playing':'')+'" data-demo-id="'+e(d.id)+'"><div class="demo-index-cell"><span class="demo-num" aria-hidden="true">'+num+'</span><button type="button" class="play-demo" data-act="listen" data-id="'+e(v.id)+'" aria-label="Ouvir '+e(d.title)+'">'+playIcon+'</button></div><div class="demo-title-col">'+
+      button("listen",d.title,v.id,"track-title")+'<div class="demo-meta-sub">'+e(meta)+'</div></div><div class="demo-version-col">'+e(v.label)+'</div><div class="demo-dur-col">'+duration(v.duration)+'</div><div class="actions">'+
+      (!d.archived?button("share-track","Compartilhar",v.id,""):"")+button("detail","Versões e detalhes",d.id)+'</div></div>';
+  }).join("");
 }
 function library(){
   const tabs=[["ativas","Ativas",state.demos.filter(d=>!d.archived).length],["arquivadas","Arquivadas",state.demos.filter(d=>d.archived).length],["playlists","Playlists",state.playlists.length]];
-  return heading("Ouça as gravações, compare versões e organize playlists.",sub==="playlists"?button("edit-playlist","+ Nova playlist","","primary"):button("import","+ Importar demo","","primary"))+
-    '<div class="toolbar"><div class="tabs">'+tabs.map(([id,label,n])=>'<button data-act="sub" data-id="'+id+'" class="'+(id===sub?"active":"")+'">'+label+' <span class="count">'+n+'</span></button>').join("")+'</div><input id="search" type="search" aria-label="Buscar por título" placeholder="Buscar por título" value="'+e(filter)+'"></div><div id="library-rows">'+libraryRows()+'</div>';
+  return heading("Organize gravações inéditas, compare mixes no player e emita convites individuais.",sub==="playlists"?button("edit-playlist","+ Nova playlist","","primary"):button("import","+ Importar demo","","primary"))+
+    '<div class="toolbar"><div class="tabs">'+tabs.map(([id,label,n])=>'<button data-act="sub" data-id="'+id+'" class="'+(id===sub?"active":"")+'">'+label+' <span class="count">'+String(n).padStart(2,"0")+'</span></button>').join("")+'</div><input id="search" type="search" aria-label="Buscar por título" placeholder="Buscar por título" value="'+e(filter)+'"></div><div id="library-rows">'+libraryRows()+'</div>';
 }
 function shares(){
-  return heading("Acessos individuais e cópias marcadas por versão.",button("new-share","+ Criar compartilhamento","","primary"))+
-    state.shares.map(s=>row(s.recipient,[modeName(s.mode),statusName(s.status),s.max_plays?s.max_plays+" reproduções":"Reproduções ilimitadas"].join(" · "),button("share-detail","Gerenciar",s.id),1,["share-detail",s.id])).join("")+
+  return heading("Convites individuais com marca forense e revogação imediata na distribuição.",button("new-share","+ Criar compartilhamento","","primary"))+
+    state.shares.map(s=>row(s.recipient,[modeName(s.mode),statusName(s.status),s.max_plays?s.max_plays+" reproduções":"Reproduções ilimitadas",dt(s.expires_at)].join(" · "),button("share-detail","Gerenciar",s.id),1,["share-detail",s.id])).join("")+
     (state.shares.length?"":empty(1,"Nenhum compartilhamento","Escolha um destinatário e as versões que ele poderá ouvir."));
 }
 function recipients(){
@@ -280,7 +293,13 @@ function settings(){
     '<div class="section tool"><h2>Distribuição</h2><p>Consulte o armazenamento e as operações contabilizadas pelo Worker.</p>'+button("usage","Consultar uso")+'<div id="usage"></div></div>'+
     '<div class="tool"><h2>Backup e recuperação</h2><p>O backup reúne a biblioteca, os originais, os registros de marcação e as chaves. Ele será salvo no armazenamento privado do estúdio. A recuperação é feita pelo terminal com o estúdio parado.</p>'+button("backup","Criar backup")+'<div id="backup-result" role="status"></div></div>';
 }
+function syncActiveDemo(){
+  for(const row of document.querySelectorAll(".demo-row")){
+    row.classList.toggle("is-playing",!!activeDemoId&&row.dataset.demoId===activeDemoId);
+  }
+}
 function stopPreview(){
+  activeDemoId="";activeVersionDuration=0;syncActiveDemo();
   audio.pause();audio.removeAttribute("src");audio.load();listen.hidden=true;
   versionPicker.replaceChildren();
   syncSelect(versionPicker);
@@ -291,6 +310,7 @@ function preview(id,play=true){
   const v=at("versions",id);
   if(!v)return;
   const d=at("demos",v.demo_id);
+  activeDemoId=d.id;activeVersionDuration=v.duration||0;syncActiveDemo();
   document.querySelector("#listen-title").textContent=d.title;
   versionPicker.innerHTML=versions(d.id).map(item=>option(item.id,item.label,item.id===id)).join("");
   syncSelect(versionPicker);
@@ -298,6 +318,7 @@ function preview(id,play=true){
   listen.hidden=false;
   const src="/api/preview/"+encodeURIComponent(id);
   if(audio.getAttribute("src")!==src)audio.src=src;
+  updatePreview();
   listen.dispatchEvent(new CustomEvent("studio-track",{detail:{id:v.id,duration:v.duration}}));
   if(play)startPreview();
 }
@@ -311,16 +332,18 @@ const muteControl=listen.querySelector("#preview-mute");
 const volumeControl=listen.querySelector("#preview-volume");
 function updatePreview(){
   const durationSeconds=Number.isFinite(audio.duration)?audio.duration:0;
+  const displayDuration=durationSeconds||activeVersionDuration;
   playControl.setAttribute("aria-label",audio.paused?"Reproduzir":"Pausar");
   playControl.classList.toggle("is-playing",!audio.paused);
   seekControl.disabled=!durationSeconds;
   seekControl.max=durationSeconds||1;
   seekControl.value=audio.currentTime;
   seekControl.setAttribute("aria-valuetext",duration(audio.currentTime));
-  listen.querySelector("#preview-time").textContent=duration(audio.currentTime)+" / "+duration(durationSeconds);
-  muteControl.textContent=audio.muted?"Mudo":"Som";
+  listen.querySelector("#preview-time").textContent=duration(audio.currentTime)+" / "+duration(displayDuration);
+  muteControl.innerHTML=audio.muted?mutedIcon:speakerIcon;
   muteControl.setAttribute("aria-pressed",String(audio.muted));
   muteControl.setAttribute("aria-label",audio.muted?"Ativar som":"Silenciar");
+  muteControl.title=audio.muted?"Ativar som":"Silenciar";
   volumeControl.value=audio.volume;
 }
 for(const event of ["play","pause","ended","emptied","durationchange","timeupdate","volumechange"]){
@@ -475,10 +498,11 @@ function shareReview(draft){
 }
 function shareSidebar(draft){
   const recipient=at("recipients",draft.recipient);
-  return '<section class="share-summary" aria-label="Resumo do convite"><h4>Seu convite</h4><dl>'+
+  return '<section class="share-summary" aria-label="Resumo do convite"><h4>Resumo do convite</h4><dl>'+
     '<dt>Conteúdo</dt><dd data-share-side-count>'+shareCount(shareTrackIds(draft).length)+'</dd>'+
     (draft.step>0 && recipient?'<dt>Destinatário</dt><dd>'+e(recipient.name)+'</dd>':"")+
     (draft.step===2?'<dt>Modalidade</dt><dd data-share-side-mode>'+modeName(draft.mode)+'</dd>':"")+
+    '<dt>Marca forense</dt><dd>Individual por faixa</dd>'+
     '</dl></section>';
 }
 function showShareStep(error=""){
@@ -487,12 +511,12 @@ function showShareStep(error=""){
   const descriptions=[
     "Selecione até 20 versões para este convite.",
     draft.adding?"Cadastre a pessoa que vai receber o link.":"Escolha quem vai receber o link.",
-    "Defina como a pessoa entra na sala de escuta.",
-    "Confira as versões e as condições de acesso."
+    "Defina como a pessoa entra na sala e as restrições das cópias.",
+    "Confira as versões autorizadas e as condições de acesso."
   ];
   const stepper='<ol class="share-stepper" aria-label="Etapas do convite">'+shareSteps.map(([id,label],index)=>{
     const current=index===draft.step, finished=index<draft.step;
-    const indicator='<span class="share-step-number" aria-hidden="true">'+(finished?'✓':index+1)+'</span><span>'+label+'</span>';
+    const indicator='<span class="share-step-number" aria-hidden="true">'+(finished?'✓':String(index+1).padStart(2,'0'))+'</span><span>'+label+'</span>';
     return '<li '+(current?'aria-current="step"':"")+' class="'+(finished?"share-step-complete":"")+'">'+
       (finished&&!draft.draftId?'<button type="button" data-act="share-step" data-id="'+index+'" aria-label="'+label+', concluída">'+indicator+'</button>':
         '<span class="share-step-label">'+indicator+(finished?'<span class="share-sr">, concluída</span>':"")+'</span>')+'</li>';

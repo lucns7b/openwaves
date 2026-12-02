@@ -189,7 +189,14 @@ class Handler(BaseHTTPRequestHandler):
                       "/vendor/wavesurfer.js":("vendor/wavesurfer-8.1.1.min.js","application/javascript"),
                       "/style.css":("style.css","text/css"),"/refinement.css":("refinement.css","text/css"),
                       "/share.css":("share.css","text/css"),"/design-system":("components.html","text/html; charset=utf-8")}
-            for font in ("ibm-plex-sans-latin-400-normal", "ibm-plex-sans-latin-600-normal", "ibm-plex-mono-latin-400-normal"):
+            for font in (
+                "instrument-sans-latin-400-normal",
+                "instrument-sans-latin-500-normal",
+                "instrument-sans-latin-600-normal",
+                "instrument-sans-latin-700-normal",
+                "spline-sans-mono-latin-400-normal",
+                "spline-sans-mono-latin-500-normal",
+            ):
                 assets[f"/fonts/{font}.woff2"] = (f"fonts/{font}.woff2","font/woff2")
             if path in assets:
                 name, mime = assets[path]

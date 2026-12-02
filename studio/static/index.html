@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="robots" content="noindex,nofollow">
-  <meta name="theme-color" content="#101110">
+  <meta name="theme-color" content="#101010">
   <meta name="wave-style-nonce" content="__WAVE_STYLE_NONCE__">
   <title>OpenWaves · Estúdio</title>
   <link rel="stylesheet" href="/style.css">
@@ -15,11 +15,17 @@
   <script src="/player.js" defer></script>
 </head>
 <body>
-  <div id="root"><main><p>Abrindo o estúdio…</p></main></div>
+  <div id="root"><main><p class="soft">Abrindo o estúdio…</p></main></div>
   <dialog id="dialog" aria-labelledby="dialog-title"></dialog>
   <dialog id="navigation" aria-label="Menu do estúdio"></dialog>
   <section id="listen" aria-label="Player do estúdio" hidden>
-    <div class="track-caption"><img src="/room.webp" alt=""><div><strong id="listen-title"></strong><select id="listen-version" aria-label="Versão para ouvir"></select></div></div>
+    <div class="track-caption">
+      <img src="/room.webp" alt="">
+      <div>
+        <strong id="listen-title"></strong>
+        <select id="listen-version" aria-label="Versão para ouvir"></select>
+      </div>
+    </div>
     <audio preload="none" aria-label="Prévia da demo"></audio>
     <div id="studio-wave-panel" class="studio-wave-panel" hidden>
       <div class="studio-wave-frame">
@@ -33,11 +39,16 @@
       <button type="button" class="preview-play" aria-label="Reproduzir"><span aria-hidden="true"></span></button>
       <output id="preview-time" aria-hidden="true">0:00 / 0:00</output>
       <input id="preview-seek" aria-label="Posição da faixa" type="range" min="0" max="1" step="0.1" value="0" disabled>
-      <button type="button" id="preview-mute" aria-label="Silenciar" aria-pressed="false">Som</button>
+      <button type="button" id="preview-mute" aria-label="Silenciar" aria-pressed="false"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 10h4l5-4v12l-5-4H3z M16 9q4 3 0 6"/></svg></button>
       <input id="preview-volume" aria-label="Volume do estúdio" type="range" min="0" max="1" step="0.01" value="1">
     </div>
-    <div class="actions"><button type="button" class="expand-player" aria-expanded="false" aria-controls="studio-wave-panel">Forma de onda</button><button data-act="share-current">Compartilhar</button><button data-act="stop-preview" aria-label="Fechar player">×</button></div>
+    <div class="actions">
+      <button type="button" class="expand-player" aria-expanded="false" aria-controls="studio-wave-panel">Forma de onda</button>
+      <button type="button" class="primary" data-act="share-current">Compartilhar</button>
+      <button type="button" data-act="stop-preview" aria-label="Fechar player">×</button>
+    </div>
     <p class="studio-player-status" role="status" hidden></p>
   </section>
   <div id="notice" role="status" aria-live="polite"></div>
-</body></html>
+</body>
+</html>

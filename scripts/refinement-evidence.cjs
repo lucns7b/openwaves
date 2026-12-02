@@ -5,7 +5,7 @@ const path = require('node:path')
 
 const studioURL = process.env.OPENWAVES_STUDIO_URL || 'http://localhost:8765'
 const roomURL = process.env.OPENWAVES_TEST_URL || 'http://localhost:8787'
-const output = 'docs/refinamento/capturas'
+const output = process.env.OPENWAVES_EVIDENCE_DIR || 'docs/refinamento/capturas'
 const captureVideo = process.env.OPENWAVES_RECORD_VIDEO === '1'
 const roomId = '10000000-0000-4000-8000-000000000001'
 const tracks = ['Horizonte de Sal','Luz de Retorno','Depois do Ruído'].map((title,index)=>({

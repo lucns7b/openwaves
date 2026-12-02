@@ -41,19 +41,19 @@ const formatDate = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'medium', timeS
 const gateCopy: Record<Mode, { title: string; detail: string }> = {
   link: {
     title: 'Convite privado',
-    detail: 'Seu link já confirma o acesso. Entre na sala para ver as faixas compartilhadas com você.',
+    detail: 'Seu link confirma o acesso. Entre na sala para ouvir as faixas compartilhadas com você.',
   },
   code: {
     title: 'Código de acesso',
-    detail: 'Digite o código que acompanhou seu convite para entrar.',
+    detail: 'Digite o código que acompanhou seu convite para liberar a audição.',
   },
   email: {
     title: 'Verificação por e-mail',
-    detail: 'Solicite um código temporário. Vamos enviá-lo ao endereço associado ao convite.',
+    detail: 'Solicite um código temporário para enviarmos ao endereço autorizado.',
   },
   google: {
     title: 'Confirme com Google',
-    detail: 'Entre com a conta Google do endereço que recebeu o convite.',
+    detail: 'Entre com a conta Google vinculada ao endereço que recebeu o convite.',
   },
 }
 
@@ -73,7 +73,7 @@ function Notice({ notice }: { notice: AccessNotice }) {
 
 function Details({ access, listening }: { access: Invitation; listening: boolean }) {
   return <section className="access" aria-labelledby="access-heading">
-    <h2 id="access-heading">Sobre seu acesso</h2>
+    <h2 id="access-heading" className="access-heading">Sobre seu acesso</h2>
     <dl className="details">
       {access.recipient && <div><dt>Destinatário</dt><dd>{access.recipient}</dd></div>}
       {'remaining' in access && <div>
@@ -84,8 +84,8 @@ function Details({ access, listening }: { access: Invitation; listening: boolean
         <dd><time dateTime={access.expiresAt}>{formatDate.format(new Date(access.expiresAt))}</time></dd>
       </div>}
     </dl>
-    {listening && <p>O início de uma faixa usa uma reprodução. Você pode pausar e retomar na mesma sessão.</p>}
-    <p className="privacy-note"><Icon name="lock" size={16}/> Cada cópia de áudio tem uma marca individual para proteger as gravações.</p>
+    {listening && <p>O início de uma faixa usa uma reprodução. Pausar e retomar na mesma sessão mantém a escuta.</p>}
+    <p className="privacy-note"><Icon name="lock" size={14}/> Cada cópia de áudio recebe uma marca individual para proteger as gravações.</p>
   </section>
 }
 
@@ -222,8 +222,8 @@ function App() {
     <header className="site-header">
       <div className="brand">{brand.artist}</div>
       <div className="header-actions">
-        {room ? <button className="text-button" onClick={logout} disabled={busy}><Icon name="exit" size={16}/> Sair</button>
-          : <span><Icon name="lock" size={15}/> Escuta privada</span>}
+        {room ? <><span className="header-tag">Sala privada</span><button className="text-button" onClick={logout} disabled={busy}><Icon name="exit" size={15}/> Sair</button></>
+          : <span className="header-tag">Escuta privada</span>}
       </div>
     </header>
     <main className={'room-layout ' + (room ? 'listening' : 'entry')}>
@@ -241,7 +241,7 @@ function App() {
               <p>Nenhuma faixa está disponível neste convite.</p>
             </section>}
           {room.tracks.length > 0 && <section className="tracks" aria-labelledby="tracks-heading">
-            <div className="list-heading"><h2 id="tracks-heading">Faixas</h2><span>{room.tracks.length}</span></div>
+            <div className="list-heading"><h2 id="tracks-heading">Faixas</h2><span>{String(room.tracks.length).padStart(2, '0')}</span></div>
             <ol>
               {room.tracks.map((item, index) => <li key={item.id}>
                 <button type="button" className="track" aria-pressed={index === selected} onClick={() => setSelected(index)}>
@@ -254,25 +254,25 @@ function App() {
           </section>}
           {error && <Notice notice={error}/>}
         </> : <section className="gate" aria-labelledby="room-heading">
-          {info && <span className="eyebrow"><Icon name="lock" size={14}/> Convite individual</span>}
+          {info && <span className="eyebrow"><Icon name="lock" size={13}/> Convite individual</span>}
           <h1 id="room-heading">Sala de escuta<span className="heading-dot">.</span></h1>
           <p className="gate-intro">{id ? 'Você recebeu um convite individual para ouvir gravações inéditas da SUNSE7.' :
-            'Abra o link que você recebeu para ouvir as gravações inéditas da SUNSE7.'}</p>
+            'Abra o link recebido para ouvir as gravações inéditas da SUNSE7.'}</p>
           {!id ? <form className="invite-form" onSubmit={open} noValidate>
             <label htmlFor="invite">Link do convite</label>
             <div className="inputbox">
-              <Icon name="link"/>
+              <Icon name="link" size={16}/>
               <input id="invite" type="url" autoCapitalize="none" autoComplete="off" spellCheck={false}
                 placeholder="Cole o link aqui" value={address} onChange={(event) => setAddress(event.target.value)} required/>
             </div>
-            <button className="primary" type="submit">Abrir convite <Icon name="arrow"/></button>
+            <button className="primary" type="submit">Abrir convite <Icon name="arrow" size={16}/></button>
           </form> : copy && info ? <div className="gate-method">
             <h2>{copy.title}</h2>
             <p>{info.mode === 'email' && sent ? 'Enviamos um código de oito dígitos para o endereço autorizado. O código vale por 10 minutos.' : copy.detail}</p>
             {info.mode === 'google' ? <button type="button" className="google-button" disabled={busy} onClick={google}>
               <GoogleIcon/>{busy ? 'Abrindo Google…' : 'Entrar com Google'}
             </button> : info.mode === 'email' && !sent ? <button type="button" className="primary" disabled={busy} onClick={email}>
-              {busy ? 'Enviando…' : 'Enviar código'} <Icon name="arrow"/>
+              {busy ? 'Enviando…' : 'Enviar código'} <Icon name="arrow" size={16}/>
             </button> : <form onSubmit={unlock}>
               {info.mode !== 'link' && <>
                 <label htmlFor="code">Código de acesso</label>
@@ -282,22 +282,25 @@ function App() {
                   value={code} onChange={(event) => setCode(event.target.value)}/>
               </>}
               <div className="gate-actions">
-                <button className="primary" disabled={busy}>{busy ? 'Confirmando…' : 'Entrar na sala'} <Icon name="arrow"/></button>
+                <button className="primary" disabled={busy}>{busy ? 'Confirmando…' : 'Entrar na sala'} <Icon name="arrow" size={16}/></button>
                 {info.mode === 'email' && <button type="button" className="text-button" onClick={email} disabled={busy}>Reenviar código</button>}
               </div>
             </form>}
           </div> : busy ? <p className="gate-loading" role="status"><i aria-hidden="true"/> Conferindo seu convite…</p> : null}
           {error && <Notice notice={error}/>}
           {id && !info && !busy && <div className="gate-actions">
-            {invitation && <button type="button" className="primary" onClick={enter}>Tentar novamente <Icon name="retry"/></button>}
+            {invitation && <button type="button" className="primary" onClick={enter}>Tentar novamente <Icon name="retry" size={16}/></button>}
             <a className="text-button" href="/">Abrir outro convite</a>
           </div>}
         </section>}
       </div>
       {access ? <Details access={access} listening={!!room}/> :
-        <p className="entry-note"><Icon name="phones" size={19}/> Os convites da SUNSE7 são privados e destinados a quem os recebeu.</p>}
+        <p className="entry-note"><Icon name="phones" size={16}/> Os convites da SUNSE7 são privados e destinados a quem os recebeu.</p>}
     </main>
-    <footer className="site-footer">Sala de escuta hospedada no {brand.app}</footer>
+    <footer className="site-footer">
+      <span>Sala de escuta privada · {brand.artist}</span>
+      <span className="mono">{brand.app.toUpperCase()}</span>
+    </footer>
   </div>
 }
 

@@ -10,6 +10,7 @@
 | Wrangler, Miniflare | MIT |
 | Barlow Condensed e DM Sans | SIL Open Font License 1.1, com licenças junto das fontes |
 | IBM Plex Sans e IBM Plex Mono | SIL Open Font License 1.1, com licenças em `studio/static/fonts` |
+| Instrument Sans e Spline Sans Mono | SIL Open Font License 1.1, com licenças nas pastas locais de fontes da sala e do estúdio |
 | JOSE | MIT |
 | Python | PSF License e licenças de componentes da distribuição |
 | PulseAudio, usado no benchmark | LGPL-2.1-or-later na maior parte dos componentes, com exceções nos avisos do pacote |

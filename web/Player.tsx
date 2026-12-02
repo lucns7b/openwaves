@@ -97,11 +97,12 @@ export function Player({
       duration: track.duration,
       height: 'auto',
       barWidth: 2,
-      barGap: 2,
+      barGap: 1,
       barMinHeight: 2,
-      waveColor: '#7f8877',
-      progressColor: '#d3e6c1',
-      cursorColor: '#ecf9df',
+      barRadius: 0,
+      waveColor: '#4A4A4A',
+      progressColor: '#FFFFFF',
+      cursorColor: '#FFFFFF',
       cursorWidth: 2,
       interact: false,
       normalize: true,
@@ -339,19 +340,19 @@ export function Player({
         <button type="button" className="icon-button" id="next-track" onClick={() => onNavigate('next')}
           disabled={index + 1 >= trackCount} aria-label="Próxima faixa" title="Próxima faixa"><Icon name="next"/></button>
       </div>
+      <div className="times" aria-label={'Tempo ' + clock(position) + ' de ' + clock(track.duration)}>
+        <time>{clock(position)}</time><span aria-hidden="true">/</span><time>{clock(track.duration)}</time>
+      </div>
       <div className="volume" role="group" aria-label="Controles de volume">
         <button type="button" className="icon-button" onClick={onMute} aria-label={muted || volume === 0 ? 'Ativar som' : 'Silenciar'}
           title={muted || volume === 0 ? 'Ativar som' : 'Silenciar'}><Icon name={muted || volume === 0 ? 'muted' : 'volume'}/></button>
         <input aria-label="Volume" type="range" min="0" max="1" step=".01" value={muted ? 0 : volume}
           onChange={(event) => onVolume(event.currentTarget.valueAsNumber)}/>
       </div>
-      <div className="times" aria-label={'Tempo ' + clock(position) + ' de ' + clock(track.duration)}>
-        <time>{clock(position)}</time><span aria-hidden="true">/</span><time>{clock(track.duration)}</time>
-      </div>
     </div>
 
     <p className="seek-note" id="seek-note">{allowSeek ?
-      canSeek ? 'Clique ou arraste para buscar. Use as setas do teclado para avançar ou voltar 5 s.' : 'A busca fica disponível após iniciar a reprodução.' :
+      canSeek ? 'Clique ou arraste na waveform para buscar · setas avançam ou voltam 5 s.' : 'A busca fica disponível após iniciar a reprodução.' :
       'Este convite permite ouvir a faixa em sequência.'}</p>
     {ended && canPlay && remaining !== null && <p className="seek-note">Ouvir de novo usa mais uma reprodução.</p>}
     {!canPlay && !message && <PlaybackNotice notice={accessNotice('play_limit')}/>}

@@ -22,3 +22,5 @@ Cada fase exige evidência observável. O checkpoint é um commit local. As vali
 - Safari/iOS real para integração HLS nativa e leitor de tela no dispositivo.
 - Benchmark com música real mediante autorização de uso da demo.
 - Publicação em infraestrutura externa mediante autorização.
+
+O refinamento monocromático iniciado no Antigravity tem um [registro próprio de retomada e validação](refinamento/retomada-antigravity.md).
