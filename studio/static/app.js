@@ -490,7 +490,7 @@ function navigation(mobile=false){
     ).join("")+'</div>';
   }
   return '<div class="nav-head">'+brand+(mobile?button("hide-menu","Fechar"):"")+'</div>'+
-    '<div class="workspace"><img src="/room.webp" alt=""><div><small>Estúdio local</small><strong>'+e(state.settings.brand)+'</strong></div></div>'+
+    '<div class="workspace"><img src="/sunse7-icon.svg" alt=""><div><small>Estúdio local</small><strong>'+e(state.settings.brand)+'</strong></div></div>'+
     '<nav aria-label="Painel">'+group("Biblioteca",[0,1,2])+group("Administração",[3,4,5])+'</nav>'+
     '<div class="sidefoot"><a href="/design-system" rel="noopener" target="_blank">Componentes</a>'+button("logout","Sair do estúdio")+'</div>';
 }

@@ -186,12 +186,12 @@ p, h1, h2, figure, dl, ol { margin: 0; }
 
 .cover img {
   display: block;
-  width: 100%;
-  height: 100%;
+  width: 74%;
+  height: 72%;
   position: absolute;
-  object-fit: cover;
-  object-position: center 45%;
-  filter: grayscale(1) contrast(1.06);
+  left: 13%;
+  top: 2%;
+  object-fit: contain;
 }
 
 .cover figcaption {
@@ -660,7 +660,7 @@ p, h1, h2, figure, dl, ol { margin: 0; }
     padding-block: 16px 32px;
   }
   .cover { aspect-ratio: auto; height: clamp(128px, 34vw, 190px); }
-  .cover img { object-position: center 45%; }
+  .cover img { height: 62%; }
   .cover figcaption { margin: 14px; font-size: clamp(44px, 12vw, 68px); }
   .gate { padding-top: 0; }
   .gate-method, .gate-loading { margin-top: var(--space-3); padding-top: var(--space-3); }

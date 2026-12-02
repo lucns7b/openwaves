@@ -910,7 +910,7 @@ body:has(#navigation[open]) { overflow: hidden; }
   position: relative;
   width: 100%;
   aspect-ratio: 4 / 5;
-  background: var(--bg-deep) url("/room.webp") center / cover no-repeat;
+  background: var(--bg-deep) url("/sunse7-icon.svg") center / auto 62% no-repeat;
   border: 1px solid var(--rule);
 }
 .login-art .brand {
@@ -987,7 +987,7 @@ body:has(#navigation[open]) { overflow: hidden; }
     align-content: center;
     padding: 20px;
   }
-  .login-art { aspect-ratio: 2.4; max-width: 380px; background-position: center 43%; }
+  .login-art { aspect-ratio: 2.4; max-width: 380px; }
   .login-box { justify-self: center; }
   .facts, .report dl { grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr); }
 }

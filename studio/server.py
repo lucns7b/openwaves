@@ -220,8 +220,8 @@ class Handler(BaseHTTPRequestHandler):
         studio = self.server.studio
         path = urlsplit(self.path).path
         if not write:
-            if path == "/room.webp":
-                self.static_reply((PACKAGE.parent/"public"/"room.webp").read_bytes(),"image/webp")
+            if path == "/sunse7-icon.svg":
+                self.static_reply((PACKAGE.parent/"public"/"sunse7-icon.svg").read_bytes(),"image/svg+xml")
                 return
             assets = {"/":("index.html","text/html; charset=utf-8"),
                       "/app.js":("app.js","application/javascript"),

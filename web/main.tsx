@@ -60,7 +60,7 @@ const gateTitles: Record<Mode, string> = {
 
 function Cover() {
   return <figure className="cover">
-    <img src={brand.cover} alt="Guitarrista de costas sob a luz de um palco"/>
+    <img src={brand.cover} alt="" width={519} height={519}/>
     <figcaption aria-hidden="true">{brand.artist}</figcaption>
   </figure>
 }

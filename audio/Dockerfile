@@ -30,5 +30,5 @@ CMD ["python3", "-m", "audio.benchmark"]
 FROM audio-tools AS studio
 COPY audio /app/audio
 COPY studio /app/studio
-COPY public/room.webp /app/public/room.webp
+COPY public/sunse7-icon.svg /app/public/sunse7-icon.svg
 CMD ["python3", "-m", "studio"]
