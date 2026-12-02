@@ -6,6 +6,7 @@ import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from '
 
 const origin = 'http://localhost'
 const publicOrigin = 'https://play.example.test'
+const tunnelProof = randomBytes(32).toString('hex')
 const adminSecret = randomBytes(32).toString('hex')
 const track = randomUUID()
 const manifest = '#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:6\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXTINF:6.0,\nseg00000.ts\n#EXTINF:6.0,\nseg00001.ts\n#EXT-X-ENDLIST\n'
@@ -31,7 +32,8 @@ beforeAll(async()=>{
   const artifact = {mainModule:'worker.mjs',modules:{'worker.mjs':{type:'esm' as const,contents:compiled.outputFiles[0].text}}}
   tunnel = new Miniflare({cf:false,logRequests:false,telemetry:{enabled:false},workers:[{config:{
     name:'openwaves-tunnel-test',compatibilityDate:'2026-11-27',manifest:artifact,
-    env:{PUBLIC_ORIGIN:{type:'text',value:publicOrigin},ADMIN_TOKEN:{type:'text',value:adminSecret}}
+    env:{PUBLIC_ORIGIN:{type:'text',value:publicOrigin},ADMIN_TOKEN:{type:'text',value:adminSecret},
+      TUNNEL_PROOF:{type:'text',value:tunnelProof}}
   }}]})
   mf = new Miniflare({cf:false,logRequests:false,telemetry:{enabled:false},workers:[{config:{
     name:'openwaves-test',compatibilityDate:'2026-11-27',
@@ -118,11 +120,12 @@ async function publish(extra:Record<string,unknown>={}) {
 }
 it('preserva a origem HTTPS do túnel e mantém a API administrativa local', async () => {
   const url = origin+'/api/rooms/'+randomUUID()+'/unhandled'
-  const request = (Origin:string) => tunnel.dispatchFetch(url,{
-    method:'POST',headers:{Origin},
+  const request = (proof?:string) => tunnel.dispatchFetch(url,{
+    method:'POST',headers:{Origin:publicOrigin,...(proof ? {'X-OpenWaves-Tunnel-Proof':proof} : {})},
   })
-  expect(await checked(await request(publicOrigin),404)).toEqual({error:'not_found'})
-  expect((await request(origin)).status).toBe(403)
+  expect(await checked(await request(tunnelProof),404)).toEqual({error:'not_found'})
+  expect((await request()).status).toBe(403)
+  expect((await request('0'.repeat(64))).status).toBe(403)
   const response = await tunnel.dispatchFetch('http://play.example.test/api/admin/usage',{
     headers:{Authorization:'Bearer '+adminSecret},
   })

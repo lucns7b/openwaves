@@ -11,6 +11,7 @@ COPY public ./public
 COPY worker ./worker
 COPY migrations ./migrations
 COPY scripts/dev.mjs ./scripts/dev.mjs
+COPY scripts/tunnel-proxy.mjs ./scripts/tunnel-proxy.mjs
 RUN npm run build
 ENV OPENWAVES_PREBUILT=1 OPENWAVES_CONTAINER=1 OPENWAVES_WORKER_HOME=/state OPENWAVES_ADMIN_TOKEN_FILE=/bridge/admin-token
 CMD ["node","scripts/dev.mjs"]

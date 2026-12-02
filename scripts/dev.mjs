@@ -4,6 +4,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { startTunnelProxy } from './tunnel-proxy.mjs'
 
 const root=fileURLToPath(new URL('../',import.meta.url))
 const base=process.env.LOCALAPPDATA || path.join(homedir(),'.local','share')
@@ -30,6 +31,7 @@ for(const key of ['GOOGLE_CLIENT_ID','GOOGLE_CLIENT_SECRET','GOOGLE_REDIRECT_URI
 }
 if(publicOrigin){
   bindings.PUBLIC_ORIGIN=publicOrigin
+  bindings.TUNNEL_PROOF=randomBytes(32).toString('hex')
   bindings.GOOGLE_REDIRECT_URI=publicOrigin+'/api/rooms/google/callback'
 }else{
   bindings.DEV_MAIL='1'
@@ -50,10 +52,19 @@ function run(args){
   child=spawn(process.execPath,args,{stdio:'inherit',env,cwd:root})
   return new Promise((resolve,reject)=>{child.once('error',reject);child.once('exit',code=>code===0?resolve():reject(Error('Comando local terminou com código '+code)))})
 }
-for(const signal of ['SIGTERM','SIGINT'])process.on(signal,()=>child?.kill(signal))
+let proxy
+for(const signal of ['SIGTERM','SIGINT'])process.on(signal,()=>{
+  proxy?.close()
+  child?.kill(signal)
+})
 if(!process.env.OPENWAVES_PREBUILT)await run([path.join(root,'node_modules','vite','bin','vite.js'),'build'])
 const dbDir=path.join(state,'emulator')
 await run([wrangler,'d1','migrations','apply','DB','--local','--config',cfg,'--persist-to',dbDir])
 const bind=process.env.OPENWAVES_CONTAINER==='1'?'0.0.0.0':'127.0.0.1'
 console.log('OpenWaves · http://localhost:8787')
-await run([wrangler,'dev','--local','--config',cfg,'--persist-to',dbDir,'--ip',bind,'--port','8787','--log-level','error','--infer-origin-from-routes=false','--no-show-interactive-dev-session'])
+if(publicOrigin)proxy=startTunnelProxy(publicOrigin,bindings.TUNNEL_PROOF,bind)
+try {
+  await run([wrangler,'dev','--local','--config',cfg,'--persist-to',dbDir,'--ip',bind,'--port','8787','--log-level','error','--infer-origin-from-routes=false','--no-show-interactive-dev-session'])
+} finally {
+  proxy?.close()
+}

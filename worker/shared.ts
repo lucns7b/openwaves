@@ -15,6 +15,7 @@ export interface Bindings {
   DAILY_EMAIL_LIMIT?: string
   DEV_MAIL?: string
   PUBLIC_ORIGIN?: string
+  TUNNEL_PROOF?: string
   STORAGE_LIMIT_BYTES?: string
   MONTHLY_OPERATION_LIMIT?: string
   RETENTION_DAYS?: string
@@ -98,6 +99,12 @@ export function hasPublicHost(c: Ctx) {
   if (!origin) return false
   const host = new URL(origin).host
   return new URL(c.req.url).host===host || c.req.header('Host')?.toLowerCase()===host
+}
+export async function matchesRequestOrigin(c: Ctx) {
+  const proof = c.env.TUNNEL_PROOF
+  if (!proof) return c.req.header('Origin')===requestOrigin(c)
+  const supplied = c.req.header('X-OpenWaves-Tunnel-Proof') || ''
+  return secretPattern.test(supplied) && await equalSecrets(supplied,proof)
 }
 export function budgets(env: Bindings) {
   return { storageLimit: config(env.STORAGE_LIMIT_BYTES, 1024**3,0), operationLimit: config(env.MONTHLY_OPERATION_LIMIT, 100000,0), month:new Date().toISOString().slice(0,7) }

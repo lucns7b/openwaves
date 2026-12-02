@@ -1,6 +1,6 @@
 import { Hono } from 'hono'
 import { getCookie, setCookie } from 'hono/cookie'
-import { active, config, equalSecrets, Fault, isLocal, iso, json, mac, now, requestOrigin, requireValue, secretPattern, streamOperation, throttle, token, uuid } from './shared'
+import { active, config, equalSecrets, Fault, isLocal, iso, json, mac, matchesRequestOrigin, now, requireValue, secretPattern, streamOperation, throttle, token, uuid } from './shared'
 import type { App, Ctx, Data } from './shared'
 import { objectKey } from './admin'
 import { googleAuthorization, googleCallbackPath, googleConfig, googleIdentity } from './google'
@@ -10,7 +10,7 @@ rooms.get(googleCallbackPath,finishGoogle)
 rooms.use('/:id/*', async (c,next) => {
   requireValue(uuid.test(c.req.param('id')),404,'share_unavailable')
   if (c.req.method!=='GET') {
-    requireValue(c.req.header('Origin')===requestOrigin(c),403,'origin_rejected')
+    requireValue(await matchesRequestOrigin(c),403,'origin_rejected')
   }
   await next()
 })

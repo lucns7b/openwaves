@@ -4,7 +4,7 @@ import type { App, Ctx } from './shared'
 
 export const admin = new Hono<App>()
 admin.use('*', async (c,next) => {
-  requireValue(!hasPublicHost(c),404,'not_found')
+  requireValue(!c.req.header('X-OpenWaves-Tunnel-Proof') && !hasPublicHost(c),404,'not_found')
   const credential = c.req.header('Authorization') || ''
   requireValue(c.env.ADMIN_TOKEN?.length >= 32 && credential.length <= 1024 &&
     await equalSecrets(credential,'Bearer '+c.env.ADMIN_TOKEN),401,'admin_required')

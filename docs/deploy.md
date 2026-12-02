@@ -24,7 +24,7 @@ Para servir a sala a partir de um host com Docker e cloudflared, use o projeto C
 docker compose -p openwaves-tunnel -f compose.yaml -f compose.tunnel.yml up -d --build --wait
 ```
 
-O conector no WSL encaminha `play.sunse7.com.br` para `http://127.0.0.1:18887`, preservando o hostname público. Mantenha `/api/admin` fora do ingresso público. O Studio deste projeto fica em `http://localhost:18865` e usa volumes próprios. O host precisa permanecer ligado, com WSL, Docker e o conector ativos.
+O conector no WSL encaminha `play.sunse7.com.br` para `http://127.0.0.1:18887`, preservando o hostname público. Esse endereço recebe o tráfego em um proxy que valida a origem HTTPS antes de encaminhar ao Worker. Mantenha `/api/admin` fora do ingresso público. O Studio deste projeto fica em `http://localhost:18865` e usa volumes próprios. O host precisa permanecer ligado, com WSL, Docker e o conector ativos.
 
 No WSL, configure as variáveis abaixo em `~/.config/openwaves/tunnel.env`, com permissão `0600`, e recrie o serviço `worker` do projeto `openwaves-tunnel`. Esse arquivo é lido pelo Compose e deve permanecer fora do repositório.
 
