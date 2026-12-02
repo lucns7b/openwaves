@@ -40,9 +40,9 @@ const mutationSections={
   investigate:["history"],
 };
 const deletionSections={
-  demos:["demos","versions","playlistItems"],
+  demos:["demos","versions","playlistItems","artwork"],
   versions:["demos","versions"],
-  playlists:["playlists","playlistItems"],
+  playlists:["playlists","playlistItems","artwork"],
   recipients:["recipients"],
   shares:["shares","shareTracks"],
   history:["history"],
@@ -165,6 +165,7 @@ const statusName = x => ({draft:"Rascunho",active:"Publicado",revoked:"Revogado"
 const dt = x => x ? new Date(typeof x==="number" && x<100000000000 ? x*1000 : x).toLocaleString("pt-BR",{dateStyle:"short",timeStyle:"short"}) : "Sem expiração";
 const duration = n => Math.floor(n/60)+":"+String(Math.floor(n%60)).padStart(2,"0");
 const fileInput = '<label>Arquivo de áudio<span class="file-picker"><span class="file-action" aria-hidden="true">Escolher arquivo</span><span class="file-name" aria-hidden="true">Nenhum arquivo selecionado</span><input type="file" name="file" accept=".wav,.flac,.mp3,.aif,.aiff,.ogg,.opus,.m4a,.aac" required></span></label><small>Mono ou estéreo · até 30 minutos e 512 MiB.</small>';
+const imageInput = '<label>Imagem<span class="file-picker"><span class="file-action" aria-hidden="true">Escolher imagem</span><span class="file-name" aria-hidden="true">Nenhum arquivo selecionado</span><input type="file" name="file" accept="image/jpeg,image/png,image/webp" required></span></label><small>JPG, PNG ou WebP · até 8 MiB.</small>';
 const formFooter = label => '<div class="error" role="alert"></div><div class="busy" role="status"></div><div class="actions"><button class="primary">'+label+'</button></div>';
 const forms = (action,content,label,extra="") => '<form class="form" data-form="'+action+'" '+extra+'>'+content+formFooter(label)+'</form>';
 const empty = (i,title,info) => '<div class="empty"><div class="filemark">'+icon(i)+'</div><h3>'+e(title)+'</h3><p>'+e(info)+'</p></div>';
@@ -522,7 +523,7 @@ function libraryRows(){
   const list=filteredLibrary();
   if(sub==="playlists"){
     const page=listPage(sub,list);
-    return page.items.length?page.items.map(p=>row(p.title,playlistItems(p.id).length+" demos",deleteControls("playlists",p.id,p.title)+button("edit-playlist","Editar",p.id)+(playlistVersions(p.id).length?button("share-playlist","Compartilhar",p.id):""),0,["edit-playlist",p.id])).join("")+page.controls:empty(0,filter.trim()?"Nenhum resultado":"Nenhuma playlist",filter.trim()?"Tente buscar por outro título.":"Agrupe demos para compartilhá-las na sequência escolhida.");
+    return page.items.length?page.items.map(p=>row(p.title,playlistItems(p.id).length+" demos",deleteControls("playlists",p.id,p.title)+button("artwork","Capa","playlist/"+p.id)+button("edit-playlist","Editar",p.id)+(playlistVersions(p.id).length?button("share-playlist","Compartilhar",p.id):""),0,["edit-playlist",p.id])).join("")+page.controls:empty(0,filter.trim()?"Nenhum resultado":"Nenhuma playlist",filter.trim()?"Tente buscar por outro título.":"Agrupe demos para compartilhá-las na sequência escolhida.");
   }
   if(!list.length){
     return empty(0,filter?"Nenhum resultado":sub==="ativas"?"Sua biblioteca está vazia":"Nenhuma demo arquivada",filter?"Tente buscar por outro título.":sub==="ativas"?"Importe uma demo para criar sua primeira versão.":"As demos arquivadas aparecem aqui.");
@@ -623,8 +624,43 @@ function forensics(){
 function settings(){
   return heading("Personalize o estúdio e mantenha uma cópia privada dos seus dados.")+
     forms("settings",textInput("Nome da banda no estúdio","brand",state.settings.brand,"required maxlength=80")+textInput("Retenção do histórico local (dias)","retention",state.settings.retention,"required type=number min=1 max=365"),"Salvar alterações")+
+    '<div class="section tool"><h2>Imagens</h2><div class="actions">'+
+    button("artwork","Imagem do login","login")+button("artwork","Imagem do convite","room")+'</div></div>'+
     '<div class="section tool"><h2>Distribuição</h2><p>Consulte o armazenamento e as operações contabilizadas pelo Worker.</p>'+button("usage","Consultar uso")+'<div id="usage"></div></div>'+
     '<div class="tool"><h2>Backup e recuperação</h2><p>O backup reúne a biblioteca, os originais, os registros de marcação e as chaves. Ele será salvo no armazenamento privado do estúdio. A recuperação é feita pelo terminal com o estúdio parado.</p>'+button("backup","Criar backup")+'<div id="backup-result" role="status"></div></div>';
+}
+
+function hasArtwork(path){
+  const [kind,id=""]=path.split("/");
+  return state.artwork?.some(item=>item.kind===kind&&item.id===id);
+}
+function artworkPath(path){
+  return "/api/artwork/"+path;
+}
+function showArtwork(path){
+  const kind=path.split("/")[0];
+  const title={login:"Imagem do login",room:"Imagem do convite",track:"Capa da faixa",playlist:"Capa da playlist"}[kind];
+  const current=hasArtwork(path);
+  const preview=current?'<img class="artwork-preview" src="'+e(artworkPath(path))+'" alt="Imagem atual">':"";
+  dialog(title,preview+forms("artwork",imageInput,"Salvar imagem",'data-artwork="'+e(path)+'"'),
+    current?button("remove-artwork","Remover imagem",path):"");
+}
+function syncPreviewArtwork(){
+  const path="track/"+activeDemoId;
+  const source=activeDemoId&&hasArtwork(path)?artworkPath(path):"/sunse7-icon.svg";
+  const thumbnail=listen.querySelector(".track-caption img");
+  if(thumbnail.getAttribute("src")!==source)thumbnail.setAttribute("src",source);
+}
+async function updateArtwork(path,file=null){
+  const editor=modal.querySelector("[data-form=artwork]");
+  await api("artwork/"+path,file?undefined:{remove:true},{},file);
+  await refresh(["artwork"]);
+  if(path==="track/"+activeDemoId){
+    listen.querySelector(".track-caption img").removeAttribute("src");
+    syncPreviewArtwork();
+  }
+  if(editor && modal.open && modal.contains(editor))showArtwork(path);
+  toast(file?"Imagem salva.":"Imagem removida.");
 }
 function syncActiveDemo(){
   for(const row of document.querySelectorAll(".demo-row")){
@@ -670,6 +706,7 @@ function preview(id,play=true){
   const demo=at("demos",version.demo_id);
   activeDemoId=demo.id;
   syncActiveDemo();
+  syncPreviewArtwork();
   document.querySelector("#listen-title").textContent=demo.title;
   versionPicker.innerHTML=versions(demo.id).map(item=>option(item.id,item.label,item.id===id)).join("");
   listen.querySelector('[data-act="share-current"]').hidden=!!demo.archived;
@@ -901,7 +938,7 @@ function demoDetail(id,updateRoute=true,query=""){
   if(updateRoute)window.history.pushState(null,"","#demos/"+encodeURIComponent(id)+"/versoes");
   dialog(demo.title,(demo.description?'<p class="muted">'+e(demo.description)+'</p>':"")+
     '<h3 class="version-heading">Versões</h3>'+versionBrowser(demo,false,query),
-    (!demo.archived?button("import","Nova versão",id,"primary"):"")+
+    (!demo.archived?button("import","Nova versão",id,"primary"):"")+button("artwork","Capa da faixa","track/"+id)+
     rowMenu(demo.title,button("archive",demo.archived?"Restaurar":"Arquivar",id)+deleteButton("demos",id)));
 }
 function pickPrimary(id){
@@ -1022,7 +1059,7 @@ function shareCode(code="",locked=false){
     "type=password required minlength=6 maxlength=64 autocomplete=new-password"+(locked?" readonly":""))+
     '<p class="share-hint">'+(locked?"A nova tentativa usa o mesmo código do rascunho.":"Use de 6 a 64 caracteres e envie o código por um canal separado do link.")+'</p>';
 }
-function shareForm(selected=null, kind="", playlistTitle=""){
+function shareForm(selected=null, kind="", playlistTitle="", artworkPlaylist=""){
   const hasTracks=state.demos.some(d=>!d.archived && versions(d.id).length);
   if(!hasTracks){
     dialog("Criar convite",'<div class="share-detail">'+shareBreadcrumb("Novo convite")+
@@ -1034,7 +1071,7 @@ function shareForm(selected=null, kind="", playlistTitle=""){
     return;
   }
   shareDraft={
-    step:selected?1:0, firstStep:selected?1:0, kind, playlistTitle, versions:selected||[], filter:"",
+    step:selected?1:0, firstStep:selected?1:0, kind, playlistTitle, artworkPlaylist, versions:selected||[], filter:"",
     recipient:state.recipients.length===1?state.recipients[0].id:"", adding:!state.recipients.length, name:"", email:"", recipientEmail:"",
     mode:"link", expiresAt:"", maxPlays:"", maxSessions:"1", sessionMinutes:"60", allowSeek:true,
     advanced:false, code:"", requestId:"", draftId:"", pending:false,
@@ -1275,6 +1312,7 @@ async function advanceShare(form){
       const {recipient,mode,maxPlays,maxSessions,sessionMinutes,allowSeek}=draft;
       draft.requestId ||= crypto.randomUUID();
       const result=await api("share",{id:draft.requestId,recipient,mode,versions:draft.versions,maxPlays,maxSessions,sessionMinutes,allowSeek,
+        ...(draft.artworkPlaylist?{artworkPlaylist:draft.artworkPlaylist}:{}),
         expiresAt:draft.expiresAt?new Date(draft.expiresAt).toISOString():""});
       draft.draftId=result.id;
     }
@@ -1477,7 +1515,9 @@ document.addEventListener("click",async event=>{
       const selected=selectedLibraryVersions();
       if(selected.length>1)shareForm(selected,"playlist");
     }
-    else if(act==="share-playlist")shareForm(playlistVersions(id),"playlist",at("playlists",id)?.title);
+    else if(act==="share-playlist")shareForm(playlistVersions(id),"playlist",at("playlists",id)?.title,id);
+    else if(act==="artwork")showArtwork(id);
+    else if(act==="remove-artwork"){el.disabled=true;await updateArtwork(id);}
     else if(act==="delete-item"||act==="delete-selected")confirmDeletion(el.dataset.kind,act==="delete-item"?[id]:deletionIds(el.dataset.kind));
     else if(act==="delete-execute")await executeDeletion();
     else if(act==="delete-cancel"){if(!pendingDeletion?.busy)deleteDialog.close();}
@@ -1579,6 +1619,12 @@ document.addEventListener("submit",async event=>{
   if(resume)f.setAttribute("aria-busy","true");
   submit.disabled=true;err.textContent="";busy.textContent=({publish:shareProcessing,import:"Importando e analisando o áudio…",investigate:"Analisando o arquivo…"}[operation]||"");
   try{
+    if(operation==="artwork"){
+      const file=raw.get("file");
+      if(!file?.size||file.size>8*1024**2)throw new Error("Escolha uma imagem de até 8 MiB.");
+      await updateArtwork(f.dataset.artwork,file);
+      return;
+    }
     let result=resume?completedImports.get(f):undefined;
     if(!result&&(operation==="import"||operation==="investigate")){
       const file=data.file;delete data.file;data.suffix=file.name.includes(".")?"."+file.name.split(".").pop().toLowerCase():"";

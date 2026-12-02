@@ -425,6 +425,30 @@ describe('publicação e autorizações no D1/R2 local',()=>{
     expect((await get('seg00001.ts')).status).toBe(403)
     for (const name of ['seg00000.ts','seg00000.ts','seg00001.ts']) expect((await get(name)).status).toBe(200)
   })
+  it('exibe a capa de convite só durante uma sessão autorizada',async()=>{
+    const room=spec()
+    const cover=Uint8Array.from(Buffer.from('UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA','base64'))
+    await checked(await admin(adminPath,'POST',room),201)
+    try {
+      await checked(await admin(objectPath(room,'cover.webp'),'PUT',cover),201)
+      expect((await admin(adminPath+'/'+room.id+'/publish','POST',{})).status).toBe(409)
+      await checked(await admin(objectPath(room,'index.m3u8'),'PUT',manifest),201)
+      await checked(await admin(objectPath(room,'seg00000.ts'),'PUT',segment),201)
+      await checked(await admin(objectPath(room,'seg00001.ts'),'PUT',segment),201)
+      await checked(await admin(adminPath+'/'+room.id+'/publish','POST',{}))
+      const Cookie=await unlock(room)
+      const view=await checked(await info(room,Cookie))
+      const artwork=view.tracks[0].cover
+      expect((await http(artwork)).status).toBe(401)
+      const authorized=await http(artwork,'GET',undefined,{Cookie})
+      expect(authorized.headers.get('Content-Type')).toBe('image/webp')
+      expect(new Uint8Array(await authorized.arrayBuffer())).toEqual(cover)
+      await checked(await admin(adminPath+'/'+room.id+'/revoke','POST',{}))
+      expect((await http(artwork,'GET',undefined,{Cookie})).status).toBe(401)
+    } finally {
+      await checked(await admin(adminPath+'/'+room.id,'DELETE'))
+    }
+  })
   it('isola a cota de transmissão por convite e preserva a reserva de publicação',async()=>{
     const a = await publish(), b = await publish()
     const cookieA = await unlock(a), cookieB = await unlock(b)

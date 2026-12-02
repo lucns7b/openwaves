@@ -1,7 +1,7 @@
 import { Hono } from 'hono'
 import { admin } from './admin'
 import { rooms } from './rooms'
-import { cleanup, Fault } from './shared'
+import { brandingKey, cleanup, Fault } from './shared'
 import type { App, Bindings } from './shared'
 
 const app = new Hono<App>()
@@ -23,6 +23,12 @@ app.use('*',async (c,next)=>{
 })
 app.route('/api/admin',admin)
 app.route('/api/rooms',rooms)
+app.get('/api/branding',async c=>c.json({cover:await c.env.AUDIO.head(brandingKey) ? '/api/branding/cover' : null}))
+app.get('/api/branding/cover',async c=>{
+  const object = await c.env.AUDIO.get(brandingKey)
+  if (!object) return c.notFound()
+  return new Response(object.body,{headers:{'Content-Type':'image/webp'}})
+})
 app.all('/api/*',c=>c.json({error:'not_found'},404))
 app.get('/robots.txt',c=>c.text('User-agent: *\nDisallow: /\n'))
 app.get('*',c=>c.env.ASSETS.fetch(c.req.raw))

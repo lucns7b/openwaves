@@ -17,12 +17,14 @@ export interface Track {
   description: string
   peaks: number[]
   grantId: string | null
+  cover?: string | null
 }
 
 export interface Room extends Invitation {
   playsUsed: number
   sessionExpiresAt: string
   tracks: Track[]
+  cover?: string | null
 }
 
 export interface Grant {

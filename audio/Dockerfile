@@ -14,7 +14,7 @@ RUN curl -fsSLo release.tar.zst https://uplex.de/audiowmark/releases/audiowmark-
 
 FROM base AS audio-tools
 RUN apt-get -o Acquire::Check-Valid-Until=false update && apt-get install -y --no-install-recommends \
-    ca-certificates ffmpeg libfftw3-single3 libgcrypt20 libzita-resampler1 libsndfile1 libmpg123-0t64 python3 && \
+    ca-certificates ffmpeg libfftw3-single3 libgcrypt20 libzita-resampler1 libsndfile1 libmpg123-0t64 python3 python3-pil && \
     rm -rf /var/lib/apt/lists/*
 COPY --from=build /usr/local/bin/audiowmark /usr/local/bin/audiowmark
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1

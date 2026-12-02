@@ -15,6 +15,7 @@ import time
 from urllib.parse import urlsplit
 
 from .backup import backup
+from .artwork import MAX_UPLOAD
 from .cloud import Offline
 from .service import AUDIO_TYPES
 from .store import Invalid, PACKAGE, uid
@@ -219,7 +220,15 @@ class Handler(BaseHTTPRequestHandler):
         self.check_host(write)
         studio = self.server.studio
         path = urlsplit(self.path).path
+        artwork = re.fullmatch(r"/api/artwork/(?:(login|room)|(track|playlist)/([a-f0-9-]{36}))", path)
         if not write:
+            if path == "/login-artwork":
+                content = studio.get_artwork("login")
+                if content is None:
+                    self.static_reply((PACKAGE.parent/"public"/"sunse7-icon.svg").read_bytes(),"image/svg+xml")
+                else:
+                    self.static_reply(content,"image/webp")
+                return
             if path == "/sunse7-icon.svg":
                 self.static_reply((PACKAGE.parent/"public"/"sunse7-icon.svg").read_bytes(),"image/svg+xml")
                 return
@@ -252,6 +261,12 @@ class Handler(BaseHTTPRequestHandler):
                     self.static_reply(content,mime)
                 return
             csrf = self.session()
+            if artwork:
+                content = studio.get_artwork(artwork[1] or artwork[2], artwork[3])
+                if content is None:
+                    raise RequestError(404,"Nenhuma capa cadastrada.")
+                self.reply(200,content,"image/webp")
+                return
             version = re.fullmatch(r"/api/versions/([a-f0-9-]{36})", path)
             if version:
                 self.reply(200,studio.store.one("SELECT sha256 FROM versions WHERE id=?", (version[1],)))
@@ -284,7 +299,24 @@ class Handler(BaseHTTPRequestHandler):
                 db.execute("DELETE FROM sessions WHERE token=?", (self.key(),))
             self.reply(200,{},cookie=COOKIE_NAME + "=" + COOKIE_FLAGS + "; Max-Age=0")
             return
-        if path in ("/api/import","/api/investigate"):
+        if artwork:
+            kind, ident = artwork[1] or artwork[2], artwork[3]
+            if self.headers.get_content_type() == "application/octet-stream":
+                if not self.server.uploads.acquire(blocking=False):
+                    raise RequestError(429,"Há arquivos em processamento. Aguarde.")
+                try:
+                    length = self.length(MAX_UPLOAD)
+                    data = self.rfile.read(length)
+                    if not length or len(data) != length:
+                        raise Invalid("O envio da imagem foi interrompido.")
+                    result = studio.set_artwork(kind,ident,data)
+                finally:
+                    self.server.uploads.release()
+            elif self.data().get("remove") is True:
+                result = studio.set_artwork(kind,ident,None)
+            else:
+                raise Invalid("Selecione uma imagem para enviar.")
+        elif path in ("/api/import","/api/investigate"):
             result = self.upload(path)
         elif path == "/api/backup":
             self.data()

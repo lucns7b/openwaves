@@ -14,3 +14,13 @@ CREATE INDEX IF NOT EXISTS shares_by_recipient ON shares(recipient_id);
 CREATE INDEX IF NOT EXISTS share_tracks_by_version ON share_tracks(version_id);
 CREATE INDEX IF NOT EXISTS playlist_items_by_demo ON playlist_items(demo_id);
 CREATE INDEX IF NOT EXISTS primary_versions_by_version ON demo_primary_versions(version_id);
+CREATE TABLE IF NOT EXISTS workspace_artwork (kind TEXT PRIMARY KEY CHECK(kind IN ('login','room')), image BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS track_artwork (id TEXT PRIMARY KEY REFERENCES demos(id) ON DELETE CASCADE, image BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS playlist_artwork (id TEXT PRIMARY KEY REFERENCES playlists(id) ON DELETE CASCADE, image BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS invite_artwork (
+    share_id TEXT NOT NULL REFERENCES shares(id) ON DELETE CASCADE,
+    track_id TEXT NOT NULL,
+    name TEXT NOT NULL CHECK(name IN ('cover.webp','playlist.webp')),
+    image BLOB NOT NULL,
+    PRIMARY KEY(share_id,track_id,name)
+);

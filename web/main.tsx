@@ -58,10 +58,12 @@ const gateTitles: Record<Mode, string> = {
   google: 'Entrar com Google',
 }
 
-function Cover() {
-  return <figure className="cover">
-    <img src={brand.cover} alt="" width={519} height={519}/>
-    <figcaption aria-hidden="true">{brand.artist}</figcaption>
+function Cover({custom}: {custom: string | null}) {
+  const [failed, setFailed] = useState<string | null>(null)
+  const image = custom && failed !== custom ? custom : null
+  return <figure className={image ? 'cover has-artwork' : 'cover'}>
+    <img src={image ?? brand.cover} alt="" width={519} height={519} onError={() => setFailed(image)}/>
+    {!image && <figcaption aria-hidden="true">{brand.artist}</figcaption>}
   </figure>
 }
 
@@ -100,6 +102,7 @@ function App() {
   const [selected, setSelected] = useState(0)
   const [volume, setVolume] = useState(.85)
   const [muted, setMuted] = useState(false)
+  const [workspaceCover, setWorkspaceCover] = useState<string | null>(null)
   const selectionFocus = useRef<'previous' | 'next' | 'initial' | null>(null)
   const track = room?.tracks[selected]
 
@@ -139,6 +142,9 @@ function App() {
   }
 
   useEffect(() => { if (id) void enter() }, [])
+  useEffect(() => {
+    void api<{cover: string | null}>('/api/branding').then(result => setWorkspaceCover(result.cover)).catch(() => {})
+  }, [])
 
   useEffect(() => {
     if (!selectionFocus.current || !track) return
@@ -225,7 +231,7 @@ function App() {
       </div>
     </header>
     <main className={'room-layout ' + (room ? 'listening' : 'entry')}>
-      <Cover/>
+      <Cover custom={track?.cover ?? room?.cover ?? workspaceCover}/>
       <div className="content">
         {room ? <>
           {track ? <Player key={track.id} track={track} path={path} allowSeek={room.allowSeek} remaining={room.remaining}

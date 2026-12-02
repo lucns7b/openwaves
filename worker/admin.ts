@@ -1,5 +1,5 @@
 import { Hono } from 'hono'
-import { bounded, budgets, cleanup, digest, equalSecrets, Fault, hasPublicHost, integer, isLocal, iso, json, mac, now, operation, plain, requireValue, secretPattern, str, token, uuid } from './shared'
+import { artworkNames, bounded, brandingKey, budgets, cleanup, digest, equalSecrets, Fault, hasPublicHost, integer, isLocal, isWebp, iso, json, mac, maxArtwork, now, operation, plain, requireValue, secretPattern, str, token, uuid } from './shared'
 import type { App, Ctx } from './shared'
 
 export const admin = new Hono<App>()
@@ -88,6 +88,18 @@ function validateManifest(bytes: Uint8Array, count: number) {
 }
 export const objectKey = (share:string,track:string,name:string) => 'marked/'+share+'/'+track+'/'+name
 
+admin.put('/branding',async c => {
+  const bytes = await bounded(c,maxArtwork)
+  requireValue(isWebp(bytes),400,'invalid_artwork')
+  await operation(c.env)
+  await c.env.AUDIO.put(brandingKey,bytes)
+  return c.json({saved:true})
+})
+admin.delete('/branding',async c => {
+  await c.env.AUDIO.delete(brandingKey)
+  return c.json({deleted:true})
+})
+
 admin.post('/shares/:id/ready',async c => {
   const {id} = c.req.param()
   const {objects} = await json(c, 48*1024)
@@ -95,7 +107,8 @@ admin.post('/shares/:id/ready',async c => {
   const entries = objects.map(raw => {
     requireValue(Array.isArray(raw) && raw.length === 3)
     const [track,name,hash] = raw.map(value => str(value,64))
-    requireValue(uuid.test(track) && /^(index\.m3u8|seg\d{5}\.ts)$/.test(name) && /^[a-f0-9]{64}$/.test(hash))
+    requireValue(uuid.test(track) && (/^(index\.m3u8|seg\d{5}\.ts)$/.test(name) || artworkNames.has(name)) &&
+      /^[a-f0-9]{64}$/.test(hash))
     return [track,name,hash]
   })
   const rows = await c.env.DB.prepare(`SELECT CAST(w.key AS INTEGER) AS position
@@ -109,14 +122,16 @@ admin.post('/shares/:id/ready',async c => {
 admin.put('/shares/:id/tracks/:track/objects/:name',async c => {
   const {id,track,name} = c.req.param()
   const match = /^seg(\d{5})\.ts$/.exec(name)
-  requireValue(uuid.test(id) && uuid.test(track) && (name==='index.m3u8' || match))
+  const artwork = artworkNames.has(name)
+  requireValue(uuid.test(id) && uuid.test(track) && (name==='index.m3u8' || match || artwork))
   const db = c.env.DB
   const spec = await db.prepare('SELECT t.segments,s.state FROM tracks t JOIN shares s ON s.id=t.share_id WHERE s.id=? AND t.id=?')
     .bind(id,track).first<{segments:number,state:string}>()
   requireValue(spec && ['active','draft'].includes(spec.state),404,'share_unavailable')
   requireValue(!match || Number(match[1])<spec.segments)
-  const bytes = await bounded(c,name==='index.m3u8' ? 1024*1024 : 4*1024*1024)
+  const bytes = await bounded(c,artwork ? maxArtwork : name==='index.m3u8' ? 1024*1024 : 4*1024*1024)
   requireValue(bytes.byteLength>0)
+  if (artwork) requireValue(isWebp(bytes),400,'invalid_artwork')
   if (name==='index.m3u8') validateManifest(bytes,spec.segments)
   const hash = await digest(bytes)
   const lookup = () => db.prepare('SELECT digest,ready,lease FROM objects WHERE share_id=? AND track_id=? AND name=?')
@@ -163,7 +178,8 @@ admin.post('/shares/:id/publish',async c => {
   const result = await c.env.DB.prepare(`UPDATE shares SET state='active' WHERE id=? AND state='draft' AND
     (SELECT bytes FROM storage_usage WHERE id=1)<=? AND COALESCE((SELECT count FROM operations WHERE month=?),0)<?
     AND NOT EXISTS(SELECT 1 FROM tracks t WHERE t.share_id=shares.id AND
-    t.segments+1<>(SELECT COUNT(*) FROM objects o WHERE o.share_id=t.share_id AND o.track_id=t.id AND o.ready=1))`)
+    t.segments+1<>(SELECT COUNT(*) FROM objects o WHERE o.share_id=t.share_id AND o.track_id=t.id AND o.ready=1
+      AND o.name NOT IN ('cover.webp','playlist.webp')))`)
     .bind(id,storageLimit,month,operationLimit).run()
   if (!result.meta.changes) {
     requireValue(await c.env.DB.prepare("SELECT 1 FROM shares WHERE id=? AND state='active'").bind(id).first(),409,'publication_incomplete')

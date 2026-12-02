@@ -5,14 +5,17 @@ import json
 from pathlib import Path
 import re
 import shutil
+import tempfile
 import threading
 import time
 
 from .cloud import Cloud, Offline
+from .artwork import normalize
 from .store import Invalid, Store, now, uid
 
 
 AUDIO_TYPES = {".wav", ".flac", ".mp3", ".aif", ".aiff", ".ogg", ".opus", ".m4a", ".aac"}
+ARTWORK_TABLES = {"track":"track_artwork", "playlist":"playlist_artwork"}
 
 
 def field(data, key, limit=180, optional=False):
@@ -89,6 +92,9 @@ class Studio:
                 "shares": "SELECT * FROM shares ORDER BY created DESC, rowid DESC",
                 "shareTracks": "SELECT share_id,version_id,position FROM share_tracks ORDER BY share_id,position",
                 "history": "SELECT * FROM history ORDER BY id DESC LIMIT 200",
+                "artwork": """SELECT kind,'' AS id FROM workspace_artwork
+                    UNION ALL SELECT 'track',id FROM track_artwork
+                    UNION ALL SELECT 'playlist',id FROM playlist_artwork""",
             }
             if sections is not None and not sections <= queries.keys():
                 raise Invalid("Seção desconhecida do estúdio.")
@@ -96,6 +102,44 @@ class Studio:
             if "settings" in result:
                 result["settings"] = {row["key"]:row["value"] for row in result["settings"]}
             return result
+
+    def get_artwork(self, kind, ident=""):
+        if kind in {"login", "room"}:
+            sql, ident = "SELECT image FROM workspace_artwork WHERE kind=?", kind
+        elif kind in ARTWORK_TABLES:
+            sql = f"SELECT image FROM {ARTWORK_TABLES[kind]} WHERE id=?"
+        else:
+            return None
+        with self.store.connect() as db:
+            row = db.execute(sql,(ident,)).fetchone()
+            return row["image"] if row else None
+
+    def set_artwork(self, kind, ident, data):
+        image = normalize(data) if data is not None else None
+        with self.lock, self.store.connect() as db:
+            if kind in {"login", "room"}:
+                table, key, ident = "workspace_artwork", "kind", kind
+                if kind == "room":
+                    if image is None:
+                        self.cloud.call("DELETE","branding")
+                    else:
+                        with tempfile.TemporaryFile() as file:
+                            file.write(image)
+                            file.seek(0)
+                            self.cloud.call("PUT","branding",file=file)
+            elif kind in ARTWORK_TABLES:
+                table, key = ARTWORK_TABLES[kind], "id"
+                owner = "demos" if kind == "track" else "playlists"
+                if not db.execute(f"SELECT 1 FROM {owner} WHERE id=?", (ident,)).fetchone():
+                    raise Invalid("A faixa ou playlist não está disponível.")
+            else:
+                raise Invalid("Tipo de capa inválido.")
+            if image is None:
+                db.execute(f"DELETE FROM {table} WHERE {key}=?", (ident,))
+            else:
+                db.execute(f"""INSERT INTO {table} ({key},image) VALUES (?,?)
+                            ON CONFLICT({key}) DO UPDATE SET image=excluded.image""",(ident,image))
+        return {}
 
     def import_audio(self, source, data, checksum=None):
         label = field(data, "label", 80)
@@ -290,6 +334,7 @@ class Studio:
         if not isinstance(seek,bool):
             raise Invalid("Opção de busca inválida.")
         versions = choices(data, "versions", True)
+        artwork_playlist = field(data,"artworkPlaylist",36,True)
         for playlist in choices(data, "playlists", True):
             self.store.one("SELECT id FROM playlists WHERE id=?", (playlist,))
             versions.extend(row["id"] for row in self.store.rows("""SELECT
@@ -321,6 +366,17 @@ class Studio:
                                     WHERE v.id=? AND d.archived=0""",(version,)).fetchone():
                     raise Invalid("Uma das versões selecionadas está indisponível.")
                 db.execute("INSERT INTO share_tracks(share_id,version_id,position) VALUES(?,?,?)",(share_id,version,pos))
+            db.execute("""INSERT INTO invite_artwork
+                SELECT t.share_id,t.version_id,'cover.webp',a.image FROM share_tracks t
+                JOIN versions v ON v.id=t.version_id JOIN track_artwork a ON a.id=v.demo_id
+                WHERE t.share_id=?""",(share_id,))
+            if artwork_playlist:
+                db.execute("""INSERT INTO invite_artwork SELECT ?,?,'playlist.webp',image
+                    FROM playlist_artwork WHERE id=? AND NOT EXISTS (
+                        SELECT 1 FROM share_tracks t JOIN versions v ON v.id=t.version_id
+                        WHERE t.share_id=? AND NOT EXISTS (
+                            SELECT 1 FROM playlist_items p WHERE p.playlist_id=? AND p.demo_id=v.demo_id
+                        ))""",(share_id,versions[0],artwork_playlist,share_id,artwork_playlist))
             self.store.log(db, "Rascunho criado", share_id)
         return {"id": share_id}
 
@@ -401,6 +457,10 @@ class Studio:
         with self.store.connect() as db:
             db.executemany("UPDATE share_tracks SET watermark=? WHERE version_id=? AND share_id=?",
                            [(t["watermark"],t["id"],ident) for t in metadata])
+            for cover in db.execute("SELECT track_id,name,image FROM invite_artwork WHERE share_id=?",(ident,)):
+                path = root / cover["track_id"] / cover["name"]
+                path.write_bytes(cover["image"])
+                files.append((cover["track_id"],path,hashlib.sha256(cover["image"]).hexdigest()))
         request = dict(id=ident,token=self.store.token(ident),recipient=share["recipient"],mode=share["mode"],
             expiresAt=share["expires_at"],maxPlays=share["max_plays"],maxSessions=share["max_sessions"],
             sessionMinutes=share["session_minutes"],allowSeek=bool(share["allow_seek"]),tracks=metadata)

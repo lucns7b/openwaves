@@ -1,6 +1,6 @@
 import { Hono } from 'hono'
 import { getCookie, setCookie } from 'hono/cookie'
-import { active, config, equalSecrets, Fault, isLocal, iso, json, mac, matchesRequestOrigin, now, requireValue, secretPattern, streamOperation, throttle, token, uuid } from './shared'
+import { active, artworkNames, config, equalSecrets, Fault, isLocal, iso, json, mac, matchesRequestOrigin, now, requireValue, secretPattern, streamOperation, throttle, token, uuid } from './shared'
 import type { App, Ctx, Data } from './shared'
 import { objectKey } from './admin'
 import { googleAuthorization, googleCallbackPath, googleConfig, googleIdentity } from './google'
@@ -210,9 +210,28 @@ rooms.get('/:id',async c=>{
   const {results} = await c.env.DB.prepare(`SELECT t.id,t.title,t.version,t.description,t.duration,t.peaks,g.id AS grantId
     FROM tracks t LEFT JOIN grants g ON g.session_hash=? AND g.share_id=t.share_id AND g.track_id=t.id
     WHERE t.share_id=? ORDER BY t.position`).bind(hash,id).all<{id:string,title:string,version:string,description:string,duration:number,peaks:string,grantId:string|null}>()
+  const artwork = await c.env.DB.prepare(`SELECT track_id,name FROM objects
+    WHERE share_id=? AND ready=1 AND name IN ('cover.webp','playlist.webp')`)
+    .bind(id).all<{track_id:string,name:string}>()
+  const artworkPath = (track:string,name:string) => '/api/rooms/'+id+'/artwork/'+track+'/'+name
+  const playlist = artwork.results.find(item=>item.name==='playlist.webp')
+  const covers = new Set(artwork.results.filter(item=>item.name==='cover.webp').map(item=>item.track_id))
   return c.json({recipient:s.recipient,mode:s.mode,expiresAt:s.expires===null?null:iso(s.expires),maxPlays:s.max_plays,
     playsUsed:s.plays,remaining:remaining(s.max_plays,s.plays),allowSeek:!!s.allow_seek,sessionExpiresAt:iso(s.session_expires),
-    tracks:results.map(t=>({...t,peaks:JSON.parse(t.peaks)}))})
+    cover:playlist ? artworkPath(playlist.track_id,playlist.name) : null,
+    tracks:results.map(t=>({...t,peaks:JSON.parse(t.peaks),cover:covers.has(t.id) ? artworkPath(t.id,'cover.webp') : null}))})
+})
+rooms.get('/:id/artwork/:track/:name',async c=>{
+  const {id,track,name} = c.req.param()
+  requireValue(uuid.test(track) && artworkNames.has(name),404,'not_found')
+  await session(c,id)
+  const exists = await c.env.DB.prepare('SELECT 1 FROM objects WHERE share_id=? AND track_id=? AND name=? AND ready=1')
+    .bind(id,track,name).first()
+  requireValue(exists,404,'not_found')
+  await streamOperation(c.env,id)
+  const object = await c.env.AUDIO.get(objectKey(id,track,name))
+  requireValue(object,404,'not_found')
+  return new Response(object.body,{headers:{'Content-Type':'image/webp'}})
 })
 rooms.post('/:id/logout',async c=>{
   const id = c.req.param('id')
