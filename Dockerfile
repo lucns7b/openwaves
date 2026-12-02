@@ -6,6 +6,7 @@ COPY package*.json ./
 RUN npm ci --no-fund --no-audit
 COPY index.html vite.config.ts wrangler.jsonc ./
 COPY web ./web
+COPY studio/static/player-shared.* ./studio/static/
 COPY public ./public
 COPY worker ./worker
 COPY migrations ./migrations

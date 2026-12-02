@@ -1,8 +1,14 @@
-"use strict";
+import { transportPaths } from "./player-shared.mjs";
+
 const root = document.querySelector("#root");
 const modal = document.querySelector("#dialog");
+const deleteDialog = document.querySelector("#delete-dialog");
 const listen = document.querySelector("#listen");
-const audio = listen.querySelector("audio");
+let audio = listen.querySelector("audio");
+let standby = document.createElement("audio");
+standby.muted=true;
+standby.setAttribute("aria-hidden","true");
+listen.append(standby);
 const versionPicker = document.querySelector("#listen-version");
 const notice = document.querySelector("#notice");
 const drawer = document.querySelector("#navigation");
@@ -23,11 +29,40 @@ const paths = [
   '<path d="M3 7h5m4 0h9M3 17h9m4 0h5"/><circle cx="10" cy="7" r="2"/><circle cx="14" cy="17" r="2"/>'
 ];
 let state, csrf = "", panel = 0, sub = "ativas", filter = "", report = null, selectedHistory = "", remoteHistory = null;
+let refreshSequence=0;
+const sectionSequence=new Map();
+const mutationSections={
+  import:["demos","versions","history"],
+  playlist:["playlists","playlistItems","history"],
+  publish:["shares","shareTracks","history"],
+  recipient:["recipients","history"],
+  settings:["settings","history"],
+  investigate:["history"],
+};
+const deletionSections={
+  demos:["demos","versions","playlistItems"],
+  versions:["demos","versions"],
+  playlists:["playlists","playlistItems"],
+  recipients:["recipients"],
+  shares:["shares","shareTracks"],
+  history:["history"],
+};
+let historyRequest=null, historyError="";
+const listPageSize=50;
+const listPages=new Map();
 let activeDemoId = "", activeVersionDuration = 0;
+let activeVersionId="", standbyVersionId="", comparisonId="", switchRequest=null;
 let noticeTimer;
-const speakerIcon = '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 10h4l5-4v12l-5-4H3z M16 9q4 3 0 6"/></svg>';
-const mutedIcon = '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 10h4l5-4v12l-5-4H3z M16 9l6 6m0-6-6 6"/></svg>';
-const playIcon = '<svg aria-hidden="true" class="play-glyph" viewBox="0 0 24 24"><path d="m8 5 11 7-11 7z"/></svg>';
+const transportIcon = name => '<svg aria-hidden="true" class="transport-icon" data-icon="'+name+'" viewBox="0 0 24 24"><path d="'+transportPaths[name]+'"/></svg>';
+const playIcon = transportIcon("play");
+const librarySelection = new Set();
+const deleteSelections = new Map();
+const selectionAnchors = new Map();
+let selectionMode="";
+let selectingVersions=false;
+let selectingRecipientShares=false;
+let pendingDeletion;
+const completedImports = new WeakMap();
 const e = v => String(v ?? "").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const icon = n => '<svg aria-hidden="true" viewBox="0 0 24 24">'+paths[n]+'</svg>';
 const brand = '<span class="brand"><i aria-hidden="true"><b></b><b></b><b></b><b></b></i>OpenWaves</span>';
@@ -126,7 +161,7 @@ function enhanceSelects(scope){
   }
 }
 const modeName = x => ({link:"Link individual",code:"Link e código",email:"Código por e-mail",google:"Entrar com Google"}[x]||x);
-const statusName = x => ({draft:"Rascunho",active:"Publicado",revoked:"Revogado"}[x]||x);
+const statusName = x => ({draft:"Rascunho",active:"Publicado",revoked:"Revogado",deleting:"Exclusão pendente"}[x]||x);
 const dt = x => x ? new Date(typeof x==="number" && x<100000000000 ? x*1000 : x).toLocaleString("pt-BR",{dateStyle:"short",timeStyle:"short"}) : "Sem expiração";
 const duration = n => Math.floor(n/60)+":"+String(Math.floor(n%60)).padStart(2,"0");
 const fileInput = '<label>Arquivo de áudio<span class="file-picker"><span class="file-action" aria-hidden="true">Escolher arquivo</span><span class="file-name" aria-hidden="true">Nenhum arquivo selecionado</span><input type="file" name="file" accept=".wav,.flac,.mp3,.aif,.aiff,.ogg,.opus,.m4a,.aac" required></span></label><small>Mono ou estéreo · até 30 minutos e 512 MiB.</small>';
@@ -136,8 +171,234 @@ const empty = (i,title,info) => '<div class="empty"><div class="filemark">'+icon
 const heading = (description,action="") => '<div class="heading"><div><h1>'+panels[panel]+'</h1><p class="subtitle">'+description+'</p></div>'+action+'</div>';
 const row = (title,summary,actions="",i=null,titleAction=null) => '<div class="record"><div class="record-main">'+(i===null?"":'<span class="filemark">'+icon(i)+'</span>')+'<div><div class="name">'+(titleAction?button(titleAction[0],title,titleAction[1],"track-title"):e(title))+'</div><div class="sub">'+e(summary)+'</div></div></div><div class="actions">'+actions+'</div></div>';
 const facts = pairs => '<dl class="facts">'+pairs.map(([k,v])=>'<dt>'+e(k)+'</dt><dd>'+e(v)+'</dd>').join("")+'</dl>';
-const at = (list,id) => state[list].find(x=>x.id===id);
-const versions = id => state.versions.filter(v=>v.demo_id===id);
+const catalogIndexes = new WeakMap();
+function catalogIndex(items,key){
+  let indexes=catalogIndexes.get(items);
+  if(!indexes){indexes=new Map();catalogIndexes.set(items,indexes);}
+  if(!indexes.has(key)){
+    const grouped=new Map();
+    for(const item of items){
+      const value=item[key];
+      if(!grouped.has(value))grouped.set(value,[]);
+      grouped.get(value).push(item);
+    }
+    indexes.set(key,grouped);
+  }
+  return indexes.get(key);
+}
+const at = (list,id) => catalogIndex(state[list],"id").get(id)?.[0];
+const deletionCopy = {
+  demos: ["faixas", "Os arquivos e todas as versões das faixas selecionadas serão apagados. Faixas com convites vinculados só podem ser apagadas depois dos convites."],
+  versions: ["versões", "Os arquivos das versões selecionadas serão apagados. Cada faixa precisa manter pelo menos uma versão."],
+  shares: ["convites", "Os links serão desativados. As cópias distribuídas, os eventos de acesso e a associação usada no rastreamento serão apagados."],
+  playlists: ["playlists", "As playlists serão apagadas. As faixas continuam na biblioteca."],
+  recipients: ["destinatários", "Destinatários com convites vinculados só podem ser apagados depois dos convites."],
+  history: ["registros do Estúdio", "Os registros selecionados serão apagados do histórico local."],
+  events: ["eventos de acesso", "Os eventos selecionados serão apagados. Os limites e as reproduções já contabilizadas continuam valendo."],
+};
+function deletionSelection(kind){
+  if(!deleteSelections.has(kind))deleteSelections.set(kind,new Set());
+  return deleteSelections.get(kind);
+}
+function deleteButton(kind,id){
+  return '<button type="button" class="subtle secondary-delete" data-act="delete-item" data-kind="'+kind+'" data-id="'+e(id)+'">Excluir…</button>';
+}
+function rowMenu(title,actions){
+  return '<details class="row-menu"><summary aria-label="Mais ações para '+e(title)+'">⋯</summary>'+
+    '<div class="row-menu-items">'+actions+'</div></details>';
+}
+function deleteControls(kind,id,title,actions=""){
+  return '<label class="demo-select"><input type="checkbox" data-delete-kind="'+kind+'" value="'+e(id)+
+    '" aria-label="Selecionar '+e(title)+'" '+(deletionSelection(kind).has(String(id))?"checked":"")+'></label>'+rowMenu(title,actions+deleteButton(kind,id));
+}
+function deletionIds(kind){
+  if(kind==="demos"&&sub==="ativas")return selectedLibraryVersions().map(id=>at("versions",id).demo_id);
+  return [...deletionSelection(kind)];
+}
+function deletionActions(kind,available=true){
+  const n=deletionIds(kind).length;
+  return selectionActions(kind,n,false,available);
+}
+function isSelecting(kind){
+  if(kind==="versions")return selectingVersions;
+  if(kind==="recipient-shares")return selectingRecipientShares;
+  return selectionMode===kind;
+}
+function selectionActions(kind,n,share=false,available=true,allSelected=false){
+  const selecting=isSelecting(kind);
+  const toggle='<button type="button" class="subtle" data-act="toggle-selection" data-kind="'+kind+'" aria-pressed="'+selecting+'"'+
+    (available||selecting?"":" disabled")+'>'+
+    (selecting?"Concluir seleção":"Selecionar")+'</button>';
+  if(!selecting)return toggle;
+  return toggle+'<span role="status">'+(n===0?"Nenhum item selecionado":n+' '+(n===1?"item selecionado":"itens selecionados"))+'</span>'+
+    '<button type="button" class="subtle" data-act="select-all" data-kind="'+kind+'"'+(!available?" disabled":"")+'>'+
+    (allSelected?"Desmarcar tudo":"Selecionar tudo")+'</button>'+
+    (n>1&&share?button("share-selection","Compartilhar playlist","","primary"):"")+
+    (n?'<button type="button" class="subtle" data-act="delete-selected" data-kind="'+kind+'">Excluir seleção…</button>':"");
+}
+function deletionBar(kind,available=true){
+  return '<div class="library-selection'+(isSelecting(kind)?' selection-active':'')+'" data-delete-bar="'+kind+'">'+deletionActions(kind,available)+'</div>';
+}
+function selectionContext(bar){
+  const library=bar.id==="library-selection";
+  const kind=library?"demos":bar.dataset.deleteBar;
+  const scope=modal.contains(bar)?modal:root;
+  const selector=library?"[data-library-version]":'[data-delete-kind="'+kind+'"]';
+  const controls=[...scope.querySelectorAll(selector)].filter(control=>!control.disabled&&!control.closest("[hidden]"));
+  let eligible=controls.map(control=>control.value);
+  if(scope===root){
+    if(kind==="shares"||kind==="recipients")eligible=state[kind].map(item=>item.id);
+    else if(kind==="demos"||kind==="playlists"){
+      const items=filteredLibrary();
+      eligible=library?items.map(item=>primaryVersion(item)?.id).filter(Boolean):items.map(item=>item.id);
+    }
+  }
+  return {kind,library,controls,eligible,selected:library?librarySelection:deletionSelection(kind)};
+}
+function refreshSelectionBar(bar){
+  const {kind,library,controls,eligible,selected}=selectionContext(bar);
+  const available=new Set(eligible);
+  for(const id of selected)if(!available.has(id))selected.delete(id);
+  if(!available.has(selectionAnchors.get(kind)))selectionAnchors.delete(kind);
+  controls.forEach(control=>{control.checked=selected.has(control.value);});
+  bar.innerHTML=selectionActions(kind,selected.size,library,!!eligible.length,
+    !!eligible.length&&selected.size===eligible.length);
+}
+function refreshSelectionBars(scope){
+  scope.querySelectorAll(".library-selection").forEach(refreshSelectionBar);
+}
+function selectionBarFor(control){
+  const scope=modal.contains(control)?modal:root;
+  return control.hasAttribute("data-library-version")?scope.querySelector("#library-selection"):
+    scope.querySelector('[data-delete-bar="'+control.dataset.deleteKind+'"]');
+}
+function selectCheckbox(control,checked,range){
+  const bar=selectionBarFor(control);
+  if(!bar)return;
+  const {kind,eligible,selected}=selectionContext(bar);
+  if(!isSelecting(kind))return;
+  const end=eligible.indexOf(control.value);
+  if(end===-1)return;
+  const anchor=range?eligible.indexOf(selectionAnchors.get(kind)):-1;
+  const start=anchor===-1?end:anchor;
+  const step=start<=end?1:-1;
+  for(let i=start;i!==end+step;i+=step){
+    if(checked)selected.add(eligible[i]);
+    else selected.delete(eligible[i]);
+  }
+  if(anchor===-1)selectionAnchors.set(kind,control.value);
+  refreshSelectionBar(bar);
+}
+function toggleAllSelection(trigger){
+  const bar=trigger.closest(".library-selection");
+  const {kind,eligible,selected}=selectionContext(bar);
+  if(!eligible.length||!isSelecting(kind))return;
+  const clear=eligible.every(id=>selected.has(id));
+  if(clear)selected.clear();
+  else eligible.forEach(id=>selected.add(id));
+  selectionAnchors.delete(kind);
+  refreshSelectionBar(bar);
+  bar.querySelector('[data-act="select-all"]').focus({preventScroll:true});
+}
+function toggleSelection(trigger){
+  const bar=trigger.closest(".library-selection");
+  const {kind,controls,selected}=selectionContext(bar);
+  const leaving=isSelecting(kind);
+  if(!leaving&&!controls.length)return;
+  if(kind==="versions")selectingVersions=!leaving;
+  else if(kind==="recipient-shares")selectingRecipientShares=!leaving;
+  else selectionMode=leaving?"":kind;
+  if(leaving){
+    selected.clear();
+    selectionAnchors.delete(kind);
+  }
+  bar.classList.toggle("selection-active",!leaving);
+  refreshSelectionBar(bar);
+  bar.querySelector('[data-act="toggle-selection"]').focus();
+}
+function resetSelectionMode(){
+  selectionMode="";
+  selectingVersions=false;
+  selectingRecipientShares=false;
+  librarySelection.clear();
+  deleteSelections.clear();
+  selectionAnchors.clear();
+}
+function confirmDeletion(kind,ids){
+  const resourceKind=kind==="recipient-shares"?"shares":kind;
+  if(!ids.length||!Object.hasOwn(deletionCopy,resourceKind)||deleteDialog.open)return;
+  const [label,detail]=deletionCopy[resourceKind];
+  pendingDeletion={kind:resourceKind,selectionKind:kind,ids,shareId:selectedHistory,busy:false};
+  deleteDialog.innerHTML=modalFrame("delete-title","Excluir "+label+"?",'<p>'+e(detail)+'</p>'+
+    '<p>'+ids.length+' '+(ids.length===1?"item selecionado.":"itens selecionados.")+'</p>'+
+    '<p role="alert" class="error"></p><p role="status" class="busy"></p>',
+    button("delete-cancel","Cancelar","","subtle")+button("delete-execute","Confirmar exclusão","","danger"));
+  deleteDialog.showModal();
+  deleteDialog.querySelector('[data-act="delete-cancel"]').focus();
+}
+deleteDialog.addEventListener("cancel",event=>{if(pendingDeletion?.busy)event.preventDefault();});
+deleteDialog.addEventListener("close",()=>{if(!deleteDialog.open)pendingDeletion=null;});
+
+async function executeDeletion(){
+  const operation=pendingDeletion;
+  if(!operation||operation.busy)return;
+  const {kind,selectionKind,shareId}=operation;
+  const removed=new Set();
+  const errors=new Set();
+  const action=deleteDialog.querySelector('[data-act="delete-execute"]');
+  const cancel=deleteDialog.querySelector('[data-act="delete-cancel"]');
+  const alert=deleteDialog.querySelector(".error");
+  const progress=deleteDialog.querySelector(".busy");
+  const currentDemo=activeDemoId, currentVersion=versionPicker.value;
+  const detailDemo=kind==="versions"?at("versions",operation.ids[0])?.demo_id:null;
+  const detailRecipient=selectionKind==="recipient-shares"?at("shares",operation.ids[0])?.recipient_id:null;
+  alert.textContent="";
+  action.disabled=cancel.disabled=operation.busy=true;
+  try{
+    const size=kind==="shares"?1:100;
+    for(let offset=0;offset<operation.ids.length;offset+=size){
+      progress.textContent="Excluindo itens… "+offset+" de "+operation.ids.length;
+      const result=await api("delete",{kind,shareId,ids:operation.ids.slice(offset,offset+size)});
+      result.deleted.forEach(id=>removed.add(id));
+      Object.values(result.failed).forEach(message=>errors.add(message));
+    }
+  }catch(error){errors.add(error.message);}
+  operation.ids=operation.ids.filter(id=>!removed.has(id));
+  if((kind==="demos"&&removed.has(currentDemo))||(kind==="versions"&&removed.has(currentVersion)))stopPreview();
+  removed.forEach(id=>deletionSelection(kind).delete(id));
+  if(selectionKind!==kind)removed.forEach(id=>deletionSelection(selectionKind).delete(id));
+  if(kind==="demos"){
+    for(const id of librarySelection)if(removed.has(at("versions",id)?.demo_id))librarySelection.delete(id);
+  }
+  if(kind==="shares"&&removed.has(selectedHistory)){
+    selectHistory("");
+  }
+  if(kind==="events"&&remoteHistory&&shareId===selectedHistory){
+    historyRequest=null;
+    remoteHistory.events=remoteHistory.events.filter(event=>!removed.has(String(event.id)));
+  }
+  if(kind==="shares"||kind==="events")report=null;
+  try{
+    if(deletionSections[kind])await refresh(deletionSections[kind]);
+    else draw();
+    if(modal.open&&removed.size){
+      if(detailDemo&&at("demos",detailDemo))demoDetail(detailDemo,false);
+      else if(detailRecipient&&at("recipients",detailRecipient))recipientDetail(detailRecipient,false);
+      else modal.close();
+    }
+  }catch(error){errors.add(error.message);}
+  operation.busy=false;
+  cancel.disabled=false;
+  progress.textContent="";
+  if(errors.size){
+    action.disabled=!operation.ids.length;
+    alert.textContent=(removed.size?removed.size+" excluído(s). ":"")+[...errors].join(" ");
+    return;
+  }
+  deleteDialog.close();
+  if(removed.size)toast(removed.size===1?"Item excluído.":removed.size+" itens excluídos.");
+}
+const versions = id => catalogIndex(state.versions,"demo_id").get(id)||[];
 
 async function api(path,data,headers={},file=null){
   const config = {method:data!==undefined||file?"POST":"GET",cache:"no-store",credentials:"same-origin",
@@ -155,9 +416,15 @@ async function api(path,data,headers={},file=null){
 function toast(message){
   notice.textContent=message;clearTimeout(noticeTimer);noticeTimer=setTimeout(()=>notice.textContent="",7000);
 }
-function dialog(title,content){
-  modal.innerHTML='<div class="topline"><h2 id="dialog-title">'+e(title)+'</h2>'+button("close","×","","icon")+'</div>'+content;
+function modalFrame(id,title,content,actions="",closable=false){
+  return '<header class="topline modal-header"><h2 id="'+id+'" tabindex="-1">'+e(title)+'</h2>'+
+    (closable?button("close","×","","icon"):"")+'</header>'+
+    '<div class="modal-content">'+content+'</div>'+(actions?'<div class="modal-footer actions">'+actions+'</div>':"");
+}
+function dialog(title,content,actions=""){
+  modal.innerHTML=modalFrame("dialog-title",title,content,actions,true);
   enhanceSelects(modal);
+  refreshSelectionBars(modal);
   modal.querySelector('[data-act="close"]').setAttribute("aria-label","Fechar");
   if(!modal.open)modal.showModal();
 }
@@ -165,12 +432,28 @@ function login(){
   stopPreview();
   if(drawer.open)drawer.close();
   root.innerHTML='<main class="login"><div class="login-art">'+brand+'</div><section class="login-box"><div class="eyebrow">Estúdio local</div><h1>Entrar no estúdio</h1><p>Use a credencial de <code>admin-login.txt</code> na pasta privada do OpenWaves.</p>'+
-    forms("login",textInput("Credencial do estúdio","password","","type=password required autocomplete=current-password autofocus"),"Entrar")+'</section></main>';
+    forms("login",textInput("Credencial do estúdio","password","","type=password required autocomplete=current-password autofocus")+
+      '<label class="check"><input type="checkbox" name="remember" checked> Manter conectado por 30 dias</label>',"Entrar")+'</section></main>';
 }
-async function refresh(){
-  state=await api("state");csrf=state.csrf;draw();
+async function refresh(sections){
+  const sequence=++refreshSequence;
+  const headers={"X-Studio-Catalog":"summary"};
+  const requested=state&&sections?new Set(sections):null;
+  if(requested)headers["X-Studio-Sections"]=sections.join(",");
+  const value=await api("state",undefined,headers);
+  if(!state&&requested)return;
+  state ||= {};
+  for(const [key,section] of Object.entries(value)){
+    if(key!=="csrf"&&requested&&!requested.has(key))continue;
+    if((sectionSequence.get(key)||0)>sequence)continue;
+    state[key]=section;
+    sectionSequence.set(key,sequence);
+  }
+  csrf=state.csrf;
+  draw();
 }
 function navigateTo(index, focus=true){
+  if(panel!==index)resetSelectionMode();
   panel=index;
   const target="#"+panelRoutes[index];
   if(location.hash!==target)window.history.pushState(null,"",target);
@@ -194,6 +477,7 @@ restoreNavigation();
 window.addEventListener("popstate",()=>{
   if(!state)return;
   if(modal.open)modal.close();
+  resetSelectionMode();
   restoreNavigation();draw();restoreDetails();
 });
 modal.addEventListener("close",()=>{
@@ -216,63 +500,111 @@ function draw(){
   root.innerHTML='<div class="layout"><aside class="sidebar">'+navigation()+'</aside>'+
     '<main><header class="top"><button class="menu-trigger" data-act="show-menu" aria-controls="navigation" aria-haspopup="dialog"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"/></svg>Menu</button><span class="crumb">Estúdio <span aria-hidden="true">/</span> <b>'+panels[panel]+'</b></span><span class="top-meta">Acervo privado · '+activeCount+' demos</span></header><section class="page">'+content+'</section></main></div>';
   enhanceSelects(root);
+  refreshSelectionBars(root);
+}
+function listPage(key,items,action="list-page"){
+  const pages=Math.max(1,Math.ceil(items.length/listPageSize));
+  const page=Math.max(0,Math.min(listPages.get(key)||0,pages-1));
+  listPages.set(key,page);
+  const start=page*listPageSize;
+  const controls=pages>1?'<nav class="list-pages" aria-label="Paginação">'+
+    '<button type="button" class="subtle" data-act="'+action+'" data-id="-1" '+(!page?"disabled":"")+'>Anterior</button>'+
+    '<span>Página '+(page+1)+' de '+pages+'</span>'+
+    '<button type="button" class="subtle" data-act="'+action+'" data-id="1" '+(page+1===pages?"disabled":"")+'>Próxima</button></nav>':"";
+  return {items:items.slice(start,start+listPageSize),start,controls};
+}
+function filteredLibrary(){
+  const query=filter.trim().toLocaleLowerCase();
+  if(sub==="playlists")return state.playlists.filter(p=>p.title.toLocaleLowerCase().includes(query));
+  return state.demos.filter(d=>!!d.archived===(sub==="arquivadas") && d.title.toLocaleLowerCase().includes(query));
 }
 function libraryRows(){
+  const list=filteredLibrary();
   if(sub==="playlists"){
-    const list=state.playlists.filter(p=>p.title.toLocaleLowerCase().includes(filter.toLocaleLowerCase()));
-    return list.map(p=>row(p.title,state.playlistItems.filter(i=>i.playlist_id===p.id).length+" demos",button("edit-playlist","Editar",p.id),0,["edit-playlist",p.id])).join("")||empty(0,"Nenhuma playlist","Agrupe demos para compartilhá-las na sequência escolhida.");
+    const page=listPage(sub,list);
+    return page.items.length?page.items.map(p=>row(p.title,playlistItems(p.id).length+" demos",deleteControls("playlists",p.id,p.title)+button("edit-playlist","Editar",p.id)+(playlistVersions(p.id).length?button("share-playlist","Compartilhar",p.id):""),0,["edit-playlist",p.id])).join("")+page.controls:empty(0,filter.trim()?"Nenhum resultado":"Nenhuma playlist",filter.trim()?"Tente buscar por outro título.":"Agrupe demos para compartilhá-las na sequência escolhida.");
   }
-  const list=state.demos.filter(d=>!!d.archived===(sub==="arquivadas") && d.title.toLocaleLowerCase().includes(filter.toLocaleLowerCase()));
   if(!list.length){
     return empty(0,filter?"Nenhum resultado":sub==="ativas"?"Sua biblioteca está vazia":"Nenhuma demo arquivada",filter?"Tente buscar por outro título.":sub==="ativas"?"Importe uma demo para criar sua primeira versão.":"As demos arquivadas aparecem aqui.");
   }
   const head='<div class="demo-table-head" aria-hidden="true"><span>#</span><span>Título</span><span>Versão principal</span><span class="col-dur">Duração</span><span class="col-act">Ações</span></div>';
-  return head+list.map((d,idx)=>{
-    const vs=versions(d.id),v=vs[0];
-    if(!v)return row(d.title,"Nenhuma versão",button("import","Adicionar versão",d.id));
-    const num=String(idx+1).padStart(2,"0");
+  const page=listPage(sub,list);
+  return head+page.items.map((d,idx)=>{
+    const vs=versions(d.id),v=primaryVersion(d,vs);
+    if(!v)return row(d.title,"Nenhuma versão",button("import","Adicionar versão",d.id)+rowMenu(d.title,deleteButton("demos",d.id)));
+    const num=String(page.start+idx+1).padStart(2,"0");
     const countLabel=vs.length===1?"1 versão":vs.length+" versões";
     const meta=d.description?countLabel+" · "+d.description:countLabel;
     const playing=activeDemoId===d.id;
     return '<div class="demo-row'+(playing?' is-playing':'')+'" data-demo-id="'+e(d.id)+'"><div class="demo-index-cell"><span class="demo-num" aria-hidden="true">'+num+'</span><button type="button" class="play-demo" data-act="listen" data-id="'+e(v.id)+'" aria-label="Ouvir '+e(d.title)+'">'+playIcon+'</button></div><div class="demo-title-col">'+
-      button("listen",d.title,v.id,"track-title")+'<div class="demo-meta-sub">'+e(meta)+'</div></div><div class="demo-version-col">'+e(v.label)+'</div><div class="demo-dur-col">'+duration(v.duration)+'</div><div class="actions">'+
-      (!d.archived?button("share-track","Compartilhar",v.id,""):"")+button("detail","Versões e detalhes",d.id)+'</div></div>';
-  }).join("");
+      button("listen",d.title,v.id,"track-title")+'<div class="demo-meta-sub">'+e(meta)+'</div></div><div class="demo-version-col">'+
+      (vs.length>1?'<button type="button" class="primary-version-trigger" data-act="pick-primary" data-id="'+e(d.id)+'" aria-label="Escolher versão principal de '+e(d.title)+', atual '+e(v.label)+'"><span>'+e(v.label)+'</span><span aria-hidden="true">⌄</span></button>':e(v.label))+
+      '</div><div class="demo-dur-col">'+duration(v.duration)+'</div><div class="actions">'+
+      (!d.archived?'<label class="demo-select"><input type="checkbox" data-library-version value="'+e(v.id)+'" aria-label="Selecionar '+e(d.title)+' para a playlist" '+(librarySelection.has(v.id)?"checked":"")+'></label>'+button("share-track","Compartilhar",v.id,"")+rowMenu(d.title,button("detail","Versões e detalhes",d.id)+deleteButton("demos",d.id)):deleteControls("demos",d.id,d.title,button("detail","Versões e detalhes",d.id)))+'</div></div>';
+  }).join("")+page.controls;
 }
 function library(){
   const tabs=[["ativas","Ativas",state.demos.filter(d=>!d.archived).length],["arquivadas","Arquivadas",state.demos.filter(d=>d.archived).length],["playlists","Playlists",state.playlists.length]];
   return heading("Organize gravações inéditas, compare mixes no player e emita convites individuais.",sub==="playlists"?button("edit-playlist","+ Nova playlist","","primary"):button("import","+ Importar demo","","primary"))+
-    '<div class="toolbar"><div class="tabs">'+tabs.map(([id,label,n])=>'<button data-act="sub" data-id="'+id+'" class="'+(id===sub?"active":"")+'">'+label+' <span class="count">'+String(n).padStart(2,"0")+'</span></button>').join("")+'</div><input id="search" type="search" aria-label="Buscar por título" placeholder="Buscar por título" value="'+e(filter)+'"></div><div id="library-rows">'+libraryRows()+'</div>';
+    '<div class="toolbar"><div class="tabs">'+tabs.map(([id,label,n])=>'<button data-act="sub" data-id="'+id+'" class="'+(id===sub?"active":"")+'">'+label+' <span class="count">'+String(n).padStart(2,"0")+'</span></button>').join("")+'</div><input id="search" type="search" aria-label="Buscar por título" placeholder="Buscar por título" value="'+e(filter)+'"></div>'+
+    (sub==="ativas"?'<div id="library-selection" class="library-selection'+(selectionMode==="demos"?' selection-active':'')+'">'+librarySelectionActions()+'</div>':
+      sub==="playlists"?deletionBar("playlists",state.playlists.length>0):deletionBar("demos",state.demos.some(d=>d.archived)))+
+    '<div id="library-rows">'+libraryRows()+'</div>';
+}
+function selectedLibraryVersions(){
+  return [...librarySelection].filter(id=>{
+    const version=at("versions",id);
+    return version && !at("demos",version.demo_id)?.archived;
+  });
+}
+function librarySelectionActions(){
+  const count=selectedLibraryVersions().length;
+  return selectionActions("demos",count,true,state.demos.some(d=>!d.archived&&versions(d.id).length));
 }
 function shares(){
-  return heading("Convites individuais com marca forense e revogação imediata na distribuição.",button("new-share","+ Criar compartilhamento","","primary"))+
-    state.shares.map(s=>row(s.recipient,[modeName(s.mode),statusName(s.status),s.max_plays?s.max_plays+" reproduções":"Reproduções ilimitadas",dt(s.expires_at)].join(" · "),button("share-detail","Gerenciar",s.id),1,["share-detail",s.id])).join("")+
+  const page=listPage("shares",state.shares);
+  return heading("Recupere links publicados ou crie um convite para enviar.",button("new-share","+ Criar convite","","primary"))+
+    deletionBar("shares",state.shares.length>0)+page.items.map(s=>row(s.recipient,[modeName(s.mode),statusName(s.status),s.max_plays?s.max_plays+" reproduções":"Reproduções ilimitadas",dt(s.expires_at)].join(" · "),(s.status==="active"?button("link","Recuperar link",s.id,"primary"):"")+button("share-detail","Gerenciar",s.id)+deleteControls("shares",s.id,s.recipient),1,["share-detail",s.id])).join("")+page.controls+
     (state.shares.length?"":empty(1,"Nenhum compartilhamento","Escolha um destinatário e as versões que ele poderá ouvir."));
 }
 function recipients(){
+  const page=listPage("recipients",state.recipients);
   return heading("Pessoas autorizadas a receber suas gravações.",button("new-recipient","+ Adicionar destinatário","","primary"))+
-    (state.recipients.map(r=>row(r.name,r.email||"Identificação manual",button("recipient-detail","Ver destinatário",r.id),2,["recipient-detail",r.id])).join("")||empty(2,"Nenhum destinatário","Cadastre uma identificação manual ou um nome e e-mail."));
+    deletionBar("recipients",state.recipients.length>0)+(page.items.map(r=>row(r.name,r.email||"Identificação manual",button("recipient-detail","Ver destinatário",r.id)+deleteControls("recipients",r.id,r.name),2,["recipient-detail",r.id])).join("")||empty(2,"Nenhum destinatário","Cadastre uma identificação manual ou um nome e e-mail."))+page.controls;
 }
 function recipientDetail(id,updateRoute=true){
   const recipient=at("recipients",id);
-  if(updateRoute)window.history.pushState(null,"","#destinatarios/"+encodeURIComponent(id));
+  if(updateRoute){
+    selectingRecipientShares=false;
+    deletionSelection("recipient-shares").clear();
+    selectionAnchors.delete("recipient-shares");
+    window.history.pushState(null,"","#destinatarios/"+encodeURIComponent(id));
+  }
   const shares=state.shares.filter(share=>share.recipient_id===id);
   dialog(recipient.name,'<nav class="detail-crumb" aria-label="Localização"><ol><li>Biblioteca</li><li><a href="#destinatarios" data-act="close">Destinatários</a></li><li aria-current="page">'+e(recipient.name)+'</li></ol></nav>'+
     facts([["E-mail",recipient.email||"Sem e-mail cadastrado"],["Convites",shares.length]])+
-    '<section class="tool"><h3>Convites da pessoa</h3>'+
-    (shares.map(share=>row(modeName(share.mode),statusName(share.status),button("share-detail","Ver convite",share.id))).join("")||
+    '<section class="tool"><h3>Convites da pessoa</h3>'+deletionBar("recipient-shares",shares.length>0)+
+    (shares.map(share=>row(modeName(share.mode),statusName(share.status),
+      button("share-detail","Ver convite",share.id)+deleteControls("recipient-shares",share.id,modeName(share.mode)+" de "+dt(share.created)))).join("")||
       '<p>Nenhum convite foi criado para esta pessoa.</p>')+'</section>');
 }
-function remoteRows(events){
+function remoteRows(events,editable=false){
   const labels={session_opened:"Entrada na sala",play:"Reprodução iniciada",replay:"Nova reprodução"};
-  return events.map(i=>row(labels[i.kind]||i.kind,dt(i.at)+(i.trackId?" · "+(at("versions",i.trackId)?.label||i.trackId):""))).join("")||'<p class="soft">Nenhum evento registrado.</p>';
+  return events.map(i=>row(labels[i.kind]||i.kind,dt(i.at)+(i.trackId?" · "+(at("versions",i.trackId)?.label||i.trackId):""),editable?deleteControls("events",i.id,(labels[i.kind]||i.kind)+" de "+dt(i.at)):"")).join("")||'<p class="soft">Nenhum evento registrado.</p>';
 }
 function accessHistoryView(){
   return heading("Atividade administrativa local e eventos de acesso da distribuição.")+
-    '<label>Origem<select id="history-share">'+option("","Estúdio local",!selectedHistory)+state.shares.filter(s=>s.status!=="draft").map(s=>option(s.id,s.recipient+" · "+dt(s.created),s.id===selectedHistory)).join("")+'</select></label><div class="audit">'+
-    (selectedHistory?(remoteHistory?remoteRows(remoteHistory.events):'<p class="soft">Consultando distribuição…</p>')+
-      (remoteHistory?.nextBefore?button("more-history","Eventos anteriores"):""):
-      state.history.map(h=>row(h.action,dt(h.created)+(h.resource?" · "+h.resource:""))).join("")||empty(3,"Histórico vazio","As operações do estúdio aparecem aqui."))+'</div>';
+    '<label>Origem<select id="history-share">'+option("","Estúdio local",!selectedHistory)+state.shares.filter(s=>s.status!=="draft").map(s=>option(s.id,s.recipient+" · "+dt(s.created),s.id===selectedHistory)).join("")+'</select></label>'+
+    '<div id="history-results" class="audit">'+historyResults()+'</div>';
+}
+function historyResults(){
+  if(!selectedHistory)return deletionBar("history",state.history.length>0)+(state.history.map(h=>
+    row(h.action,dt(h.created)+(h.resource?" · "+h.resource:""),deleteControls("history",h.id,h.action+" de "+dt(h.created)))
+  ).join("")||empty(3,"Histórico vazio","As operações do estúdio aparecem aqui."));
+  const error=historyError?'<p class="error" role="alert" tabindex="-1">'+e(historyError)+'</p>':"";
+  return deletionBar("events",!!remoteHistory?.events.length)+
+    (remoteHistory?remoteRows(remoteHistory.events,true):historyError?"":'<p class="soft" role="status">Consultando distribuição…</p>')+error+
+    (remoteHistory?.nextBefore?button("more-history","Eventos anteriores"):historyError&&!remoteHistory?button("retry-history","Tentar novamente"):"");
 }
 function forensics(){
   let out=heading("Compare a marca de uma gravação com os convites emitidos.")+
@@ -283,7 +615,8 @@ function forensics(){
   if(report.status==="inconclusive")out+='<p class="soft">O detector não conseguiu associar o sinal com segurança. Se possível, analise um trecho mais longo ou confira alterações de velocidade.</p>';
   for(const m of report.matches){
     out+=facts([["Gravação",m.title+" · "+m.label],["Destinatário",m.recipient],["Compartilhamento",m.share_id],["Modalidade",modeName(m.mode)],["Criação",dt(m.created)]])+
-      '<details><summary>Histórico de acesso</summary>'+(m.events?remoteRows(m.events):'<p class="soft">Distribuição indisponível.</p>')+'</details>';
+      '<details><summary>Histórico de acesso</summary>'+button("manage-history","Gerenciar no histórico",m.share_id)+
+      (m.events?remoteRows(m.events):'<p class="soft">Distribuição indisponível.</p>')+'</details>';
   }
   return out+'<p class="soft">A correspondência identifica a cópia emitida. A autoria do vazamento exige outras evidências.</p><details><summary>Saída do detector</summary><pre>'+e(report.raw)+'</pre></details></section>';
 }
@@ -298,82 +631,335 @@ function syncActiveDemo(){
     row.classList.toggle("is-playing",!!activeDemoId&&row.dataset.demoId===activeDemoId);
   }
 }
+
+function releaseMedia(media){
+  media.pause();
+  media.removeAttribute("src");
+  media.load();
+}
+function cancelVersionSwitch(){
+  switchRequest?.abort();
+  switchRequest=null;
+  listen.removeAttribute("aria-busy");
+}
 function stopPreview(){
-  activeDemoId="";activeVersionDuration=0;syncActiveDemo();
-  audio.pause();audio.removeAttribute("src");audio.load();listen.hidden=true;
+  cancelVersionSwitch();
+  activeDemoId=activeVersionId=standbyVersionId=comparisonId="";
+  activeVersionDuration=0;
+  syncActiveDemo();
+  releaseMedia(audio);
+  releaseMedia(standby);
+  listen.hidden=true;
   versionPicker.replaceChildren();
   syncSelect(versionPicker);
+  updateComparison();
   updatePreview();
   listen.dispatchEvent(new CustomEvent("studio-track",{detail:null}));
 }
 function preview(id,play=true){
-  const v=at("versions",id);
-  if(!v)return;
-  const d=at("demos",v.demo_id);
-  activeDemoId=d.id;activeVersionDuration=v.duration||0;syncActiveDemo();
-  document.querySelector("#listen-title").textContent=d.title;
-  versionPicker.innerHTML=versions(d.id).map(item=>option(item.id,item.label,item.id===id)).join("");
-  syncSelect(versionPicker);
-  listen.querySelector('[data-act="share-current"]').hidden=!!d.archived;
+  const version=at("versions",id);
+  if(!version)return;
+  if(play&&activeDemoId===version.demo_id&&activeVersionId){
+    if(id!==activeVersionId)void switchVersion(version);
+    else if(audio.paused)startPreview();
+    return;
+  }
+  cancelVersionSwitch();
+  releaseMedia(standby);
+  standbyVersionId="";
+  const demo=at("demos",version.demo_id);
+  activeDemoId=demo.id;
+  syncActiveDemo();
+  document.querySelector("#listen-title").textContent=demo.title;
+  versionPicker.innerHTML=versions(demo.id).map(item=>option(item.id,item.label,item.id===id)).join("");
+  listen.querySelector('[data-act="share-current"]').hidden=!!demo.archived;
   listen.hidden=false;
-  const src="/api/preview/"+encodeURIComponent(id);
-  if(audio.getAttribute("src")!==src)audio.src=src;
-  updatePreview();
-  listen.dispatchEvent(new CustomEvent("studio-track",{detail:{id:v.id,duration:v.duration}}));
+  audio.preload="metadata";
+  audio.src=previewSource(id);
+  selectPreview(version);
+  comparisonId=versions(demo.id).find(item=>item.id!==id)?.id||"";
+  updateComparison();
   if(play)startPreview();
 }
-versionPicker.addEventListener("change",()=>preview(versionPicker.value));
-function startPreview(){
-  audio.play().catch(err=>{if(err.name!=="AbortError")toast("A prévia não iniciou. Tente novamente no player.");});
+function previewSource(id){
+  return "/api/preview/"+encodeURIComponent(id);
 }
+function selectPreview(version){
+  activeVersionId=version.id;
+  activeVersionDuration=version.duration||0;
+  versionPicker.value=version.id;
+  syncSelect(versionPicker);
+  updatePreview();
+  listen.dispatchEvent(new CustomEvent("studio-track",{detail:{id:version.id,duration:version.duration,media:audio}}));
+}
+function prepareStandby(id){
+  if(id===standbyVersionId&&!standby.error)return;
+  standbyVersionId=id;
+  standby.pause();
+  standby.muted=true;
+  standby.preload="auto";
+  if(id){
+    standby.src=previewSource(id);
+    listen.dispatchEvent(new CustomEvent("studio-warm-track",{detail:id}));
+  }else releaseMedia(standby);
+}
+function syncStandby(event){
+  if(switchRequest||!standbyVersionId||standby.error||!Number.isFinite(standby.duration))return;
+  const position=audio.currentTime;
+  if(position>=standby.duration){
+    standby.pause();
+    return;
+  }
+  if(!standby.seeking&&(event?.type==="seeked"||Math.abs(standby.currentTime-position)>.06)){
+    standby.currentTime=position;
+  }
+  if(audio.paused||audio.ended||audio.seeking||audio.readyState<3||audio.error)standby.pause();
+  else if(standby.paused)void standby.play().catch(()=>{});
+}
+function waitForPreview(media,signal,ready){
+  if(signal.aborted)return Promise.reject(signal.reason);
+  if(media.error)return Promise.reject(new Error("Prévia indisponível."));
+  if(ready())return Promise.resolve();
+  return new Promise((resolve,reject)=>{
+    const events=["loadedmetadata","canplay","seeked","playing","error"];
+    const cleanup=()=>{
+      events.forEach(name=>media.removeEventListener(name,check));
+      signal.removeEventListener("abort",abort);
+    };
+    const abort=()=>{cleanup();reject(signal.reason);};
+    const check=()=>{
+      if(media.error){cleanup();reject(new Error("Prévia indisponível."));}
+      else if(ready()){cleanup();resolve();}
+    };
+    events.forEach(name=>media.addEventListener(name,check));
+    signal.addEventListener("abort",abort,{once:true});
+  });
+}
+async function switchVersion(version){
+  cancelVersionSwitch();
+  // Keep the visible selection and sharing action on the audible version until commit.
+  versionPicker.value=activeVersionId;
+  syncSelect(versionPicker);
+  if(version.id===activeVersionId){
+    prepareStandby(comparisonId);
+    syncStandby();
+    return;
+  }
+  const request=new AbortController();
+  const origin=audio;
+  const target=standby;
+  const signal=request.signal;
+  switchRequest=request;
+  const timeout=setTimeout(()=>request.abort(new Error("A outra versão demorou para carregar.")),12000);
+  listen.setAttribute("aria-busy","true");
+  prepareStandby(version.id);
+  try{
+    await waitForPreview(target,signal,()=>Number.isFinite(target.duration));
+    const limit=Math.min(target.duration,version.duration||target.duration);
+    const align=async()=>{
+      if(origin.currentTime>=limit){
+        throw new Error("Esta versão termina em "+duration(limit)+". Volte para um trecho anterior para comparar.");
+      }
+      const tolerance=origin.paused ? .001 : .045;
+      if(Math.abs(target.currentTime-origin.currentTime)>tolerance)target.currentTime=origin.currentTime;
+      await waitForPreview(target,signal,()=>!target.seeking&&target.readyState>=3);
+    };
+    await align();
+    if(!origin.paused&&!origin.ended&&target.paused){
+      void target.play().catch(error=>request.abort(error));
+      await waitForPreview(target,signal,()=>!target.paused&&target.readyState>=3&&!target.seeking);
+    }
+    if(Math.abs(target.currentTime-origin.currentTime)>.045)await align();
+    if(signal.aborted)return;
+    if(origin.currentTime>=limit){
+      throw new Error("Esta versão termina em "+duration(limit)+". Volte para um trecho anterior para comparar.");
+    }
+    const paused=origin.paused||origin.ended;
+    const muted=origin.muted;
+    target.volume=origin.volume;
+    origin.muted=true;
+    if(paused)target.pause();
+    else if(target.paused){
+      origin.muted=muted;
+      throw new Error("A outra versão ainda não está pronta. Tente alternar novamente.");
+    }
+    target.muted=muted;
+    origin.removeAttribute("data-preview-active");
+    origin.setAttribute("aria-hidden","true");
+    target.setAttribute("data-preview-active","");
+    target.removeAttribute("aria-hidden");
+    target.setAttribute("aria-label","Prévia da demo");
+    standbyVersionId=comparisonId=activeVersionId;
+    audio=target;
+    standby=origin;
+    selectPreview(version);
+    updateComparison();
+  }catch(error){
+    if(switchRequest!==request)return;
+    toast(error.message||"Não foi possível alternar de versão.");
+  }finally{
+    clearTimeout(timeout);
+    if(switchRequest===request){
+      switchRequest=null;
+      listen.removeAttribute("aria-busy");
+      prepareStandby(comparisonId);
+      syncStandby();
+    }
+  }
+}
+function updateComparison(){
+  const comparison=comparisonId?at("versions",comparisonId):null;
+  compareControl.hidden=!comparison;
+  compareControl.title=comparison?"Alternar para "+comparison.label:"";
+  compareControl.setAttribute("aria-label",compareControl.title||"Alternar versão A/B");
+}
+versionPicker.addEventListener("change",()=>{
+  const version=at("versions",versionPicker.value);
+  if(version)void switchVersion(version);
+});
+function startPreview(){
+  const current=audio;
+  current.play().catch(err=>{if(current===audio&&err.name!=="AbortError")toast("A prévia não iniciou. Tente novamente no player.");});
+}
+const compareControl=listen.querySelector("#preview-ab");
 const playControl=listen.querySelector(".preview-play");
-const seekControl=listen.querySelector("#preview-seek");
 const muteControl=listen.querySelector("#preview-mute");
 const volumeControl=listen.querySelector("#preview-volume");
 function updatePreview(){
   const durationSeconds=Number.isFinite(audio.duration)?audio.duration:0;
   const displayDuration=durationSeconds||activeVersionDuration;
   playControl.setAttribute("aria-label",audio.paused?"Reproduzir":"Pausar");
-  playControl.classList.toggle("is-playing",!audio.paused);
-  seekControl.disabled=!durationSeconds;
-  seekControl.max=durationSeconds||1;
-  seekControl.value=audio.currentTime;
-  seekControl.setAttribute("aria-valuetext",duration(audio.currentTime));
+  const glyph=audio.paused?"play":"pause";
+  if(playControl.firstElementChild?.dataset.icon!==glyph)playControl.innerHTML=transportIcon(glyph);
   listen.querySelector("#preview-time").textContent=duration(audio.currentTime)+" / "+duration(displayDuration);
-  muteControl.innerHTML=audio.muted?mutedIcon:speakerIcon;
+  const speaker=audio.muted||audio.volume===0?"muted":"volume";
+  if(muteControl.firstElementChild?.dataset.icon!==speaker)muteControl.innerHTML=transportIcon(speaker);
   muteControl.setAttribute("aria-pressed",String(audio.muted));
   muteControl.setAttribute("aria-label",audio.muted?"Ativar som":"Silenciar");
   muteControl.title=audio.muted?"Ativar som":"Silenciar";
   volumeControl.value=audio.volume;
 }
-for(const event of ["play","pause","ended","emptied","durationchange","timeupdate","volumechange"]){
-  audio.addEventListener(event,updatePreview);
+for(const media of [audio,standby]){
+  for(const event of ["play","pause","ended","emptied","durationchange","loadedmetadata","timeupdate","volumechange","playing","waiting","seeking","seeked","canplay","error"]){
+    media.addEventListener(event,change=>{
+      if(media===audio){
+        updatePreview();
+        if(change.type==="loadedmetadata"&&comparisonId&&!standbyVersionId&&!switchRequest)prepareStandby(comparisonId);
+        if(change.type==="seeking"&&switchRequest){
+          cancelVersionSwitch();
+          prepareStandby(comparisonId);
+        }
+        if(change.type!=="volumechange")syncStandby(change);
+      }else if(change.type==="canplay")syncStandby();
+    });
+  }
 }
+compareControl.addEventListener("click",()=>{
+  const version=at("versions",comparisonId);
+  if(version)void switchVersion(version);
+});
 playControl.addEventListener("click",()=>audio.paused?startPreview():audio.pause());
-seekControl.addEventListener("input",()=>{audio.currentTime=Number(seekControl.value);});
 muteControl.addEventListener("click",()=>{audio.muted=!audio.muted;});
 volumeControl.addEventListener("input",()=>{audio.volume=Number(volumeControl.value);if(audio.volume)audio.muted=false;});
 enhanceSelects(listen);
-function demoDetail(id,updateRoute=true){
-  const d=at("demos",id);
-  if(updateRoute)window.history.pushState(null,"","#demos/"+encodeURIComponent(id)+"/versoes");
-  dialog(d.title,'<nav class="detail-crumb" aria-label="Localização"><ol><li>Biblioteca</li><li><a href="#demos" data-act="close">Demos</a></li><li aria-current="page">Versões</li></ol></nav><p class="muted">'+e(d.description||"Cada versão é uma gravação ou mix desta demo.")+'</p><div class="section"><h3>Versões</h3>'+
-    versions(id).map(v=>'<div class="tool"><div class="topline"><strong>'+e(v.label)+' · '+duration(v.duration)+'</strong>'+button("listen","Ouvir versão",v.id)+'</div><details><summary>Informações do arquivo</summary>'+facts([["Importada em",dt(v.created)],["SHA-256",v.sha256],["ID da versão",v.id]])+'</details></div>').join("")+'</div><div class="actions">'+(!d.archived?button("import","Nova versão",id,"primary"):"")+button("archive",d.archived?"Restaurar":"Arquivar",id)+button("delete","Excluir",id,"danger")+'</div>'+
-    (!d.archived?'<p class="soft">Arquivar retira a demo da seleção de novos convites e mantém as versões no acervo.</p>':""));
+
+function primaryVersion(demo,list=versions(demo.id)){
+  return list.find(version=>version.id===demo.primary_version_id)||list[0];
 }
-function importForm(id){
+function versionBrowser(demo,picker=false,query=""){
+  const versionsForDemo=versions(demo.id);
+  const primary=primaryVersion(demo,versionsForDemo);
+  const list=[...versionsForDemo].sort((left,right)=>Number(right.id===primary?.id)-Number(left.id===primary?.id));
+  const controls='<div class="version-toolbar">'+
+    (list.length>5?'<label>Buscar versão<input type="search" data-version-search value="'+e(query)+'" placeholder="Nome da versão"></label>':"")+
+    (picker?"":deletionBar("versions",list.length>0))+'</div>';
+  const currentText=primary?"Principal":"";
+  return '<section class="version-browser" data-demo-id="'+e(demo.id)+'" data-version-view="'+(picker?"picker":"details")+'">'+controls+
+    '<ul class="version-list">'+list.map(version=>{
+      const current=version.id===primary?.id;
+      const label='<div class="version-name"><strong>'+e(version.label)+'</strong>'+
+        (current?'<span class="version-badge">'+currentText+'</span>':"")+
+        '<span class="version-duration">'+duration(version.duration)+'</span></div>';
+      const actions=picker?(!current?'<button type="button" class="subtle" data-act="set-primary" data-id="'+e(version.id)+
+        '" aria-label="Usar '+e(version.label)+' como principal">Usar como principal</button>':""):
+        button("listen","Ouvir",version.id,"subtle")+deleteControls("versions",version.id,version.label,
+          !current?button("set-primary","Tornar principal",version.id,"subtle"):"");
+      const info=picker?"":'<details class="version-file" name="version-file"><summary>Informações do arquivo</summary>'+
+        facts([["Importada em",dt(version.created)],["ID da versão",version.id]])+
+        (version.sha256?facts([["SHA-256",version.sha256]]):'<p class="soft" role="status" data-checksum="'+e(version.id)+'"></p>')+'</details>';
+      return '<li data-version-label="'+e(version.label)+'" '+(!versionMatches(version.label,query)?"hidden":"")+
+        '><div class="version-row">'+label+'<div class="actions">'+actions+'</div></div>'+info+'</li>';
+    }).join("")+'</ul><p class="soft" data-version-empty '+(list.some(version=>versionMatches(version.label,query))?"hidden":"")+
+    '>'+(list.length?"Nenhuma versão corresponde à busca.":"Nenhuma versão cadastrada.")+'</p></section>';
+}
+function versionMatches(label,query){
+  return label.toLocaleLowerCase("pt-BR").includes(query.trim().toLocaleLowerCase("pt-BR"));
+}
+function demoDetail(id,updateRoute=true,query=""){
+  const demo=at("demos",id);
+  if(!demo)return;
+  if(updateRoute)window.history.pushState(null,"","#demos/"+encodeURIComponent(id)+"/versoes");
+  dialog(demo.title,(demo.description?'<p class="muted">'+e(demo.description)+'</p>':"")+
+    '<h3 class="version-heading">Versões</h3>'+versionBrowser(demo,false,query),
+    (!demo.archived?button("import","Nova versão",id,"primary"):"")+
+    rowMenu(demo.title,button("archive",demo.archived?"Restaurar":"Arquivar",id)+deleteButton("demos",id)));
+}
+function pickPrimary(id){
+  const demo=at("demos",id);
+  if(!demo||versions(id).length<2)return;
+  dialog("Versão principal · "+demo.title,versionBrowser(demo,true));
+}
+async function selectPrincipal(versionId){
+  const panel=modal.querySelector(".version-browser");
+  const demo=panel&&at("demos",panel.dataset.demoId);
+  const version=at("versions",versionId);
+  if(!demo||!version||version.demo_id!==demo.id)return;
+  const previous=primaryVersion(demo)?.id;
+  const query=panel.querySelector("[data-version-search]")?.value||"";
+  const scroll=modal.querySelector(".modal-content").scrollTop;
+  const listButtons=panel.querySelectorAll('[data-act="set-primary"]');
+  listButtons.forEach(control=>{control.disabled=true;});
+  try{
+    await api("primary-version",{demo:demo.id,version:version.id});
+    const updated=at("demos",demo.id);
+    if(!updated)return;
+    updated.primary_version_id=version.id;
+    if(librarySelection.delete(previous))librarySelection.add(version.id);
+    draw();
+    if(modal.open&&modal.contains(panel)){
+      if(panel.dataset.versionView==="picker"){
+        modal.close();
+        root.querySelector('[data-act="pick-primary"][data-id="'+CSS.escape(demo.id)+'"]')?.focus({preventScroll:true});
+      }else{
+        demoDetail(demo.id,false,query);
+        modal.querySelector(".modal-content").scrollTop=scroll;
+        modal.querySelector("#dialog-title")?.focus({preventScroll:true});
+      }
+    }
+    toast(version.label+" definida como versão principal.");
+  }finally{
+    listButtons.forEach(control=>{control.disabled=false;});
+  }
+}
+function importForm(id,resume="",playlistId=""){
   const d=at("demos",id);
   dialog(d?"Nova versão · "+d.title:"Importar demo",forms("import",fileInput+(d?'<input type="hidden" name="demo_id" value="'+e(id)+'">':textInput("Título","title","","required maxlength=180")+'<label>Descrição (opcional)<textarea name="description" maxlength="1500" rows="2"></textarea></label>')+
-    textInput("Versão","label","v"+(d?versions(id).length+1:1),"required maxlength=80")+'<small>Use um nome curto para identificar a gravação ou o mix.</small>',"Importar"));
+    textInput("Versão","label","v"+(d?versions(id).length+1:1),"required maxlength=80")+'<small>Use um nome curto para identificar a gravação ou o mix.</small>',
+    resume?"Importar e continuar":"Importar",resume?'data-resume="'+e(resume)+'" data-playlist="'+e(playlistId)+'"':""));
 }
 function recipientForm(){
   dialog("Adicionar destinatário",forms("recipient",textInput("Nome ou identificação","name","","required maxlength=180")+
     textInput("E-mail (opcional)","email","","type=email maxlength=254"),"Adicionar"));
 }
-function playlistForm(id){
+function playlistForm(id,importedDemo=""){
   const p=at("playlists",id), selected=state.playlistItems.filter(i=>i.playlist_id===id).map(i=>i.demo_id);
+  if(importedDemo&&!selected.includes(importedDemo))selected.push(importedDemo);
   const ordered=[...selected,...state.demos.filter(d=>!selected.includes(d.id)).map(d=>d.id)].map(i=>at("demos",i)).filter(d=>d&&!d.archived);
-  if(!ordered.length){dialog("Nova playlist","<p>Importe uma demo ativa para montar uma playlist.</p>");return;}
+  if(!ordered.length){
+    dialog(p?"Editar playlist":"Nova playlist",'<p>Importe uma demo para incluir na playlist.</p><div class="actions">'+
+      button("import-for-playlist","Importar demo",id,"primary")+'</div>');
+    return;
+  }
   const boxes=ordered.map(d=>'<div class="topline"><label class="check"><input name="items" type="checkbox" value="'+e(d.id)+'" '+(selected.includes(d.id)?"checked":"")+'>'+e(d.title)+'</label>'+button("move-up","Subir",d.id)+'</div>').join("");
   dialog(p?"Editar playlist":"Nova playlist",forms("playlist",'<input type="hidden" name="id" value="'+e(id)+'">'+textInput("Título","title",p?.title||"","required maxlength=180")+'<fieldset><legend>Demos em ordem de reprodução</legend><div class="choices">'+boxes+'</div></fieldset>',"Salvar playlist"));
 }
@@ -394,11 +980,13 @@ function trackLabel(v){
   const demo=at("demos",v.demo_id);
   return demo?demo.title+" · "+v.label:v.label;
 }
-function shareTrackIds(draft){
-  const active = state.demos.filter(d=>!d.archived);
-  const expanded = draft.playlists.flatMap(id=>state.playlistItems.filter(item=>item.playlist_id===id)
-    .map(item=>active.some(d=>d.id===item.demo_id)?versions(item.demo_id)[0]?.id:null).filter(Boolean));
-  return [...new Set([...draft.versions,...expanded])];
+const playlistItems = id => catalogIndex(state.playlistItems,"playlist_id").get(id)||[];
+function playlistVersions(id){
+  return [...new Set(playlistItems(id)
+    .map(item=>{
+      const demo=at("demos",item.demo_id);
+      return demo&&!demo.archived?primaryVersion(demo)?.id:null;
+    }).filter(Boolean))];
 }
 function shareTrackList(ids){
   return ids.length?'<ul class="share-track-list">'+ids.map(id=>'<li>'+e(trackLabel(at("versions",id)))+'</li>').join("")+'</ul>':"";
@@ -406,16 +994,18 @@ function shareTrackList(ids){
 function shareSummary(draft){
   const recipient = at("recipients",draft.recipient);
   return {
+    kind:draft.kind || "track", playlistTitle:draft.playlistTitle,
     recipient:recipient?.name, email:shareNeedsEmail(draft.mode)?recipient?.email:"",
     mode:draft.mode, maxPlays:draft.maxPlays, maxSessions:draft.maxSessions, sessionMinutes:draft.sessionMinutes,
-    expiresAt:draft.expiresAt, allowSeek:draft.allowSeek, trackIds:shareTrackIds(draft),
+    expiresAt:draft.expiresAt, allowSeek:draft.allowSeek, trackIds:draft.versions,
   };
 }
 function savedShareSummary(s){
+  const trackIds=(state.shareTracks||[]).filter(item=>item.share_id===s.id && at("versions",item.version_id)).map(item=>item.version_id);
   return {
+    kind:trackIds.length>1?"playlist":"track", trackIds,
     recipient:s.recipient, email:s.email, mode:s.mode, maxPlays:s.max_plays, maxSessions:s.max_sessions,
     sessionMinutes:s.session_minutes, expiresAt:s.expires_at, allowSeek:s.allow_seek,
-    trackIds:(state.shareTracks||[]).filter(item=>item.share_id===s.id && at("versions",item.version_id)).map(item=>item.version_id),
   };
 }
 function shareFacts(summary){
@@ -432,47 +1022,54 @@ function shareCode(code="",locked=false){
     "type=password required minlength=6 maxlength=64 autocomplete=new-password"+(locked?" readonly":""))+
     '<p class="share-hint">'+(locked?"A nova tentativa usa o mesmo código do rascunho.":"Use de 6 a 64 caracteres e envie o código por um canal separado do link.")+'</p>';
 }
-function shareForm(version=""){
+function shareForm(selected=null, kind="", playlistTitle=""){
   const hasTracks=state.demos.some(d=>!d.archived && versions(d.id).length);
   if(!hasTracks){
     dialog("Criar convite",'<div class="share-detail">'+shareBreadcrumb("Novo convite")+
-      '<p>Importe uma demo para escolher a primeira versão do convite.</p><div class="actions">'+button("import","Importar demo","","primary")+'</div></div>');
+      '<p>Importe a faixa que você quer compartilhar.</p><div class="actions">'+button("import-for-share","Importar demo","","primary")+'</div></div>');
+    return;
+  }
+  if(selected && (!selected.length || selected.length>20)){
+    toast(selected.length?"Selecione até 20 faixas.":"Selecione uma faixa para compartilhar.");
     return;
   }
   shareDraft={
-    step:0, versions:version?[version]:[], playlists:[], filter:"", listOpen:false,
-    recipient:state.recipients.length===1?state.recipients[0].id:"", adding:!state.recipients.length, name:"", email:"",
+    step:selected?1:0, firstStep:selected?1:0, kind, playlistTitle, versions:selected||[], filter:"",
+    recipient:state.recipients.length===1?state.recipients[0].id:"", adding:!state.recipients.length, name:"", email:"", recipientEmail:"",
     mode:"link", expiresAt:"", maxPlays:"", maxSessions:"1", sessionMinutes:"60", allowSeek:true,
     advanced:false, code:"", requestId:"", draftId:"", pending:false,
   };
+  listPages.set("share-content",0);
   showShareStep();
 }
 function shareContent(draft){
-  const matches = text=>text.toLocaleLowerCase("pt-BR").includes(draft.filter.trim().toLocaleLowerCase("pt-BR"));
-  const cards=state.demos.filter(d=>!d.archived).flatMap(d=>versions(d.id).map(v=>{
-    const title=trackLabel(v);
-    return '<label class="check share-version" data-share-version data-title="'+e(title)+'" '+(matches(title)?"":"hidden")+
-      '><input type="checkbox" name="versions" aria-label="'+e(title)+'" value="'+e(v.id)+'" '+(draft.versions.includes(v.id)?"checked":"")+
-      '><span><strong>'+e(d.title)+'</strong><span>'+e(v.label)+'</span></span><small aria-hidden="true">'+duration(v.duration)+'</small></label>';
-  })).join("");
-  const lists=state.playlists.filter(p=>shareTrackIds({versions:[],playlists:[p.id]}).length).map(p=>
-    '<label class="check share-version"><input type="checkbox" name="playlists" value="'+e(p.id)+'" '+(draft.playlists.includes(p.id)?"checked":"")+'><span>'+e(p.title)+'</span></label>').join("");
   return '<div class="share-content-controls">'+textInput("Buscar versões","filter",draft.filter,'type=search placeholder="Título ou versão"')+
     '<p class="share-selection" data-share-count role="status"></p></div><fieldset class="share-fieldset"><legend class="share-sr">Versões disponíveis</legend>'+
-    '<div class="share-versions">'+cards+'</div><p class="share-hint" data-share-no-match hidden>Nenhuma versão corresponde à busca.</p></fieldset>'+
-    (lists?'<details class="share-disclosure" '+(draft.listOpen?"open":"")+'><summary>Incluir playlists</summary><p class="share-hint">Inclui a versão mais recente de cada demo ativa na playlist.</p><div class="share-versions">'+lists+'</div></details>':"");
+    '<div data-share-results></div></fieldset>';
+}
+function shareVersionResults(draft){
+  const query=draft.filter.trim().toLocaleLowerCase("pt-BR");
+  const choices=state.demos.filter(d=>!d.archived).flatMap(d=>versions(d.id).flatMap(v=>{
+    const title=d.title+" · "+v.label;
+    return title.toLocaleLowerCase("pt-BR").includes(query)?[{demo:d,version:v,title}]:[];
+  }));
+  const page=listPage("share-content",choices,"share-page");
+  return '<div class="share-versions">'+page.items.map(({demo,version,title})=>
+    '<label class="check share-version" data-share-version><input type="radio" name="versions" aria-label="'+e(title)+'" value="'+e(version.id)+'" '+
+    (draft.versions.includes(version.id)?"checked":"")+'><span><strong>'+e(demo.title)+'</strong><span>'+e(version.label)+'</span></span>'+
+    '<small aria-hidden="true">'+duration(version.duration)+'</small></label>').join("")+'</div>'+page.controls+
+    (choices.length?"":'<p class="share-hint">Nenhuma versão corresponde à busca.</p>');
 }
 function shareRecipient(draft){
   const existing = state.recipients.length?
     '<label>Destinatário<select name="recipient">'+option("","Selecione uma pessoa",!draft.recipient)+
     state.recipients.map(r=>option(r.id,r.name+(r.email?" · "+r.email:""),r.id===draft.recipient)).join("")+'</select></label>':"";
   if(!draft.adding){
-    return existing+'<div class="actions">'+button("share-add-recipient","Cadastrar destinatário")+'</div>';
+    return existing+'<div class="actions">'+button("share-add-recipient","+ Novo destinatário","","subtle")+'</div>';
   }
   return '<div class="share-fields">'+textInput("Nome ou identificação","name",draft.name,"required maxlength=180")+
     textInput("E-mail (opcional)","email",draft.email,"type=email maxlength=254 autocomplete=email")+
-    '</div><p class="share-hint">O e-mail é necessário para usar código por e-mail ou acesso com Google.</p>'+
-    (existing?'<div class="actions">'+button("share-select-recipient","Escolher pessoa já cadastrada")+'</div>':"");
+    '</div>'+(existing?'<div class="actions">'+button("share-select-recipient","Usar destinatário existente","","subtle")+'</div>':"");
 }
 function shareAccess(draft){
   const methods = Object.entries(shareMethods).map(([mode,description])=>
@@ -481,6 +1078,8 @@ function shareAccess(draft){
     '</strong><span id="share-method-'+mode+'">'+description+'</span></span></label>').join("");
   return '<fieldset class="share-fieldset"><legend class="share-sr">Modalidade de acesso</legend><div class="share-methods">'+methods+
     '</div><p class="share-hint share-method-note" data-share-method-note></p></fieldset>'+
+    '<div data-share-email hidden>'+textInput("E-mail do destinatário","recipientEmail",draft.recipientEmail,
+      "type=email maxlength=254 autocomplete=email disabled")+'</div>'+
     '<details class="share-disclosure" '+(draft.advanced?"open":"")+'><summary>Ajustar validade e limites</summary>'+
     '<div class="share-fields">'+textInput("Expiração (horário local)","expiresAt",draft.expiresAt,"type=datetime-local")+
     textInput("Limite de reproduções","maxPlays",draft.maxPlays,'type=number min=1 max=10000 placeholder="Ilimitadas"')+
@@ -491,7 +1090,7 @@ function shareAccess(draft){
 }
 function shareReview(draft){
   const summary=shareSummary(draft);
-  return '<div class="share-review"><div><h4>Versões autorizadas</h4>'+shareTrackList(summary.trackIds)+
+  return '<div class="share-review"><div><h4>'+(summary.kind==="playlist"?e(summary.playlistTitle||"Faixas da playlist"):"Faixa")+'</h4>'+shareTrackList(summary.trackIds)+
     '</div><div>'+shareFacts(summary)+'</div></div>'+
     (draft.mode==="code"?'<div class="share-code">'+shareCode(draft.code,!!draft.draftId)+'</div>':"")+
     '<p class="share-hint">Cada versão recebe uma marca individual vinculada a este convite. A cópia é validada antes de ficar disponível na sala.</p>';
@@ -499,31 +1098,34 @@ function shareReview(draft){
 function shareSidebar(draft){
   const recipient=at("recipients",draft.recipient);
   return '<section class="share-summary" aria-label="Resumo do convite"><h4>Resumo do convite</h4><dl>'+
-    '<dt>Conteúdo</dt><dd data-share-side-count>'+shareCount(shareTrackIds(draft).length)+'</dd>'+
+    '<dt>'+(draft.kind==="track"?"Faixa":draft.kind==="playlist"?"Playlist":"Conteúdo")+'</dt><dd data-share-side-count>'+
+    (draft.kind?(draft.playlistTitle?'<strong>'+e(draft.playlistTitle)+'</strong>':"")+shareTrackList(draft.versions):shareCount(draft.versions.length))+'</dd>'+
     (draft.step>0 && recipient?'<dt>Destinatário</dt><dd>'+e(recipient.name)+'</dd>':"")+
     (draft.step===2?'<dt>Modalidade</dt><dd data-share-side-mode>'+modeName(draft.mode)+'</dd>':"")+
-    '<dt>Marca forense</dt><dd>Individual por faixa</dd>'+
     '</dl></section>';
 }
 function showShareStep(error=""){
   const draft=shareDraft;
   const [step,title]=shareSteps[draft.step];
+  const first=draft.firstStep;
+  const dialogTitle=draft.kind==="track"?"Compartilhar faixa":draft.kind==="playlist"?"Compartilhar playlist":"Criar convite";
   const descriptions=[
-    "Selecione até 20 versões para este convite.",
+    "Escolha a faixa que quer compartilhar.",
     draft.adding?"Cadastre a pessoa que vai receber o link.":"Escolha quem vai receber o link.",
     "Defina como a pessoa entra na sala e as restrições das cópias.",
-    "Confira as versões autorizadas e as condições de acesso."
+    "Confira o conteúdo e as condições de acesso."
   ];
-  const stepper='<ol class="share-stepper" aria-label="Etapas do convite">'+shareSteps.map(([id,label],index)=>{
+  const stepper='<ol class="share-stepper'+(first?' share-stepper-short':'')+'" aria-label="Etapas do convite">'+shareSteps.slice(first).map(([id,label],offset)=>{
+    const index=offset+first;
     const current=index===draft.step, finished=index<draft.step;
-    const indicator='<span class="share-step-number" aria-hidden="true">'+(finished?'✓':String(index+1).padStart(2,'0'))+'</span><span>'+label+'</span>';
+    const indicator='<span class="share-step-number" aria-hidden="true">'+(finished?'✓':String(offset+1).padStart(2,'0'))+'</span><span>'+label+'</span>';
     return '<li '+(current?'aria-current="step"':"")+' class="'+(finished?"share-step-complete":"")+'">'+
       (finished&&!draft.draftId?'<button type="button" data-act="share-step" data-id="'+index+'" aria-label="'+label+', concluída">'+indicator+'</button>':
         '<span class="share-step-label">'+indicator+(finished?'<span class="share-sr">, concluída</span>':"")+'</span>')+'</li>';
   }).join("")+'</ol>';
   const action=draft.step===3?(draft.draftId?"Tentar publicar novamente":"Marcar, validar e publicar"):
-    draft.step===1&&draft.adding?"Cadastrar e selecionar":"Continuar";
-  dialog("Criar convite",'<div class="share-flow">'+shareBreadcrumb("Novo convite")+stepper+
+    draft.step===1&&draft.adding?"Criar e continuar":"Continuar";
+  dialog(dialogTitle,'<div class="share-flow">'+stepper+
     '<form data-form="share-wizard"><section class="share-step'+(draft.step===3?" share-step-review":"")+'" data-share-step="'+step+
     '" aria-labelledby="share-step-title"><div class="share-step-body"><h3 id="share-step-title" tabindex="-1">'+title+
     '</h3><p class="share-step-intro">'+descriptions[draft.step]+'</p>'+
@@ -531,12 +1133,12 @@ function showShareStep(error=""){
     (draft.step===3?"":shareSidebar(draft))+'</section><div class="share-footer"><div class="error" role="alert" tabindex="-1"></div>'+
     '<div class="share-progress" data-share-progress hidden><span class="share-spinner" aria-hidden="true"></span>'+
     '<div><strong data-share-status></strong><p data-share-progress-detail></p></div></div><div class="share-sr" role="status" data-share-live></div><div class="share-footer-actions">'+
-    (draft.draftId?button("close","Voltar ao estúdio"):draft.step?button("share-step","Voltar",String(draft.step-1)):"<span></span>")+
+    (draft.draftId?button("close","Voltar ao estúdio"):draft.step>first?button("share-step","Voltar",String(draft.step-1)):button("close","Cancelar"))+
     '<button class="primary">'+action+'</button></div></div></form></div>');
   const form=modal.querySelector("[data-form=share-wizard]");
   if(draft.step===0)updateShareContent(form);
   if(draft.step===2)updateShareMethod(form);
-  modal.scrollTop=0;
+  modal.querySelector(".modal-content").scrollTop=0;
   modal.querySelector("#share-step-title").focus({preventScroll:true});
   if(error)shareError(form,error);
 }
@@ -547,12 +1149,16 @@ function readShareStep(form){
   const draft=shareDraft,raw=new FormData(form);
   switch(draft.step){
     case 0:
-      Object.assign(draft,{versions:raw.getAll("versions"),playlists:raw.getAll("playlists"),filter:raw.get("filter"),
-        listOpen:!!form.querySelector("details[open]")});
+      if(raw.has("versions"))draft.versions=raw.getAll("versions");
+      draft.filter=raw.get("filter");
       break;
     case 1:
       if(draft.adding)Object.assign(draft,{name:raw.get("name"),email:raw.get("email")});
-      else draft.recipient=raw.get("recipient");
+      else {
+        const recipient=raw.get("recipient");
+        if(recipient!==draft.recipient)draft.recipientEmail="";
+        draft.recipient=recipient;
+      }
       break;
     case 2:
       Object.assign(draft,Object.fromEntries(raw),{allowSeek:raw.has("allowSeek"),advanced:!!form.querySelector("details[open]")});
@@ -562,23 +1168,23 @@ function readShareStep(form){
       break;
   }
 }
-function updateShareContent(form){
-  const draft=shareDraft, term=draft.filter.trim().toLocaleLowerCase("pt-BR");
-  let matches=0;
-  for(const row of form.querySelectorAll("[data-share-version]")){
-    row.hidden=!row.dataset.title.toLocaleLowerCase("pt-BR").includes(term);
-    if(!row.hidden)matches++;
-  }
-  form.querySelector("[data-share-no-match]").hidden=!!matches;
-  const label=shareCount(shareTrackIds(draft).length);
+function updateShareContent(form,render=true){
+  const draft=shareDraft;
+  if(render)form.querySelector("[data-share-results]").innerHTML=shareVersionResults(draft);
+  const label=shareCount(draft.versions.length);
   form.querySelector("[data-share-count]").textContent=label;
   form.querySelector("[data-share-side-count]").textContent=label;
 }
 function updateShareMethod(form){
   const draft=shareDraft, email=at("recipients",draft.recipient)?.email;
   const note=form.querySelector("[data-share-method-note]");
+  const missing=shareNeedsEmail(draft.mode)&&!email;
+  const field=form.elements.namedItem("recipientEmail");
+  field.closest("[data-share-email]").hidden=!missing;
+  field.disabled=!missing;
+  field.required=missing;
   let message="";
-  if(shareNeedsEmail(draft.mode))message=email?"O e-mail autorizado é "+email+".":"Volte à etapa Destinatário e escolha uma pessoa com e-mail.";
+  if(shareNeedsEmail(draft.mode))message=email?"E-mail autorizado: "+email:"Adicione o e-mail para continuar com esta modalidade.";
   if(draft.mode==="google" && email)message+=" Requer configuração do Google na distribuição.";
   note.textContent=message;
   form.querySelector("[data-share-side-mode]").textContent=modeName(draft.mode);
@@ -602,8 +1208,8 @@ async function advanceShare(form){
   readShareStep(form);
   shareError(form,"");
   if(draft.step===0){
-    const count=shareTrackIds(draft).length;
-    if(!count||count>20)return shareError(form,count?"Selecione no máximo 20 versões.":"Selecione pelo menos uma versão ou playlist com faixas ativas.");
+    const count=draft.versions.length;
+    if(!count)return shareError(form,"Selecione uma faixa.");
   }
   if(draft.step===1){
     if(draft.adding){
@@ -618,23 +1224,40 @@ async function advanceShare(form){
         state.recipients=[...state.recipients,saved].sort((a,b)=>a.name.localeCompare(b.name,"pt-BR"));
         draft.recipient=saved.id;
         draft.adding=false;
-        draft.name=draft.email="";
+        draft.name=draft.email=draft.recipientEmail="";
+        draft.step=2;
         if(panel===2)draw();
         showShareStep();
       }catch(error){
-        shareBusy(form);
-        shareError(form,error.message);
+        if(shareDraft===draft&&modal.open){
+          shareBusy(form);
+          shareError(form,error.message);
+        }
       }finally{draft.pending=false;}
       return;
     }
     if(!at("recipients",draft.recipient))return shareError(form,"Selecione o destinatário do convite.");
   }
   if(draft.step===2){
-    if(shareNeedsEmail(draft.mode)&&!at("recipients",draft.recipient)?.email){
-      return shareError(form,"Esta modalidade exige um e-mail autorizado. Volte e selecione ou cadastre outro destinatário.");
-    }
     if(draft.expiresAt&&!(new Date(draft.expiresAt).getTime()>Date.now())){
       return shareError(form,"Escolha uma data e hora futuras para a expiração.");
+    }
+    const recipient=at("recipients",draft.recipient);
+    if(shareNeedsEmail(draft.mode)&&!recipient?.email){
+      draft.pending=true;
+      shareBusy(form,"Salvando e-mail");
+      try{
+        const saved=await api("recipient-email",{id:draft.recipient,email:draft.recipientEmail});
+        if(shareDraft!==draft)return;
+        recipient.email=saved.email;
+        if(panel===2)draw();
+      }catch(error){
+        if(shareDraft===draft&&modal.open){
+          shareBusy(form);
+          shareError(form,error.message);
+        }
+        return;
+      }finally{draft.pending=false;}
     }
   }
   if(draft.step<3){
@@ -651,7 +1274,7 @@ async function advanceShare(form){
       shareBusy(form,"Salvando rascunho");
       const {recipient,mode,maxPlays,maxSessions,sessionMinutes,allowSeek}=draft;
       draft.requestId ||= crypto.randomUUID();
-      const result=await api("share",{id:draft.requestId,recipient,mode,versions:shareTrackIds(draft),maxPlays,maxSessions,sessionMinutes,allowSeek,
+      const result=await api("share",{id:draft.requestId,recipient,mode,versions:draft.versions,maxPlays,maxSessions,sessionMinutes,allowSeek,
         expiresAt:draft.expiresAt?new Date(draft.expiresAt).toISOString():""});
       draft.draftId=result.id;
     }
@@ -659,17 +1282,17 @@ async function advanceShare(form){
     const result=await api("publish",{id:draft.draftId,...(draft.mode==="code"?{code:draft.code}:{})});
     if(shareDraft!==draft)return;
     showLink(result,shareSummary(draft));
-    refresh().catch(error=>toast(error.message));
+    refresh(mutationSections.publish).catch(error=>toast(error.message));
   }catch(error){
     if(shareDraft===draft&&modal.open){
       draft.pending=false;
       showShareStep(error.message);
-      if(draft.draftId)refresh().catch(refreshError=>toast(refreshError.message));
+      if(draft.draftId)refresh(mutationSections.publish).catch(refreshError=>toast(refreshError.message));
     }
   }finally{draft.pending=false;}
 }
 function moveShareStep(index){
-  if(!shareDraft||shareDraft.pending||shareDraft.draftId||index<0||index>=shareDraft.step)return;
+  if(!shareDraft||shareDraft.pending||shareDraft.draftId||index<shareDraft.firstStep||index>=shareDraft.step)return;
   readShareStep(modal.querySelector("[data-form=share-wizard]"));
   shareDraft.step=index;
   showShareStep();
@@ -679,6 +1302,7 @@ function switchShareRecipient(adding){
   readShareStep(modal.querySelector("[data-form=share-wizard]"));
   shareDraft.adding=adding;
   showShareStep();
+  if(adding)modal.querySelector('[name="name"]').focus();
 }
 function shareDetail(id){
   const s=at("shares",id), summary=savedShareSummary(s);
@@ -687,15 +1311,15 @@ function shareDetail(id){
     '<details class="share-disclosure"><summary>Informações do convite</summary>'+facts([["Criado em",dt(s.created)],["Identificador",s.id]])+'</details>'+
     (s.status==="draft"?forms("publish",'<input type="hidden" name="id" value="'+e(id)+'">'+(s.mode==="code"?shareCode():""),"Marcar, validar e publicar"):"")+
     '<div class="actions">'+(s.status==="active"?button("link","Exibir link",id,"primary"):"")+
-    (s.status!=="revoked"?button("confirm-revoke","Revogar",id,"danger"):"")+'</div></div>');
+    rowMenu(s.recipient,(s.status==="active"||s.status==="draft"?button("confirm-revoke","Revogar",id):"")+deleteButton("shares",id))+'</div></div>');
 }
 function showLink(result,summary){
   shareDraft=null;
   dialog("Convite publicado",'<div class="share-result">'+shareBreadcrumb("Convite publicado")+
     '<p>Envie o link individual ao destinatário.'+(summary.mode==="code"?" Envie o código fixo por outro canal.":"")+'</p>'+
     '<div class="share-link"><label>Link do convite<input id="share-url" readonly spellcheck="false" value="'+e(result.url)+'"></label>'+
-    button("copy","Copiar link","","primary")+'</div><div class="share-copy-feedback" role="status"></div>'+
-    '<div class="share-review"><div><h3>Versões autorizadas</h3>'+shareTrackList(summary.trackIds)+'</div><div>'+shareFacts(summary)+'</div></div></div>');
+    button("copy","Copiar link","","primary")+'<a class="share-open-link" href="'+e(result.url)+'" target="_blank" rel="noopener noreferrer">Abrir sala de escuta</a></div><div class="share-copy-feedback" role="status"></div>'+
+    '<div class="share-review"><div><h3>'+(summary.kind==="playlist"?e(summary.playlistTitle||"Faixas da playlist"):"Faixa")+'</h3>'+shareTrackList(summary.trackIds)+'</div><div>'+shareFacts(summary)+'</div></div></div>');
   modal.querySelector("#share-url").focus({preventScroll:true});
 }
 async function copyShareLink(){
@@ -708,31 +1332,160 @@ async function copyShareLink(){
     feedback.textContent="O link foi selecionado. Use o comando de copiar do navegador.";
   }
 }
-modal.addEventListener("cancel",event=>{if(shareDraft?.pending)event.preventDefault();});
+function modalBusy(){
+  return shareDraft?.pending||modal.querySelector("form[data-resume][aria-busy='true']");
+}
+modal.addEventListener("cancel",event=>{if(modalBusy())event.preventDefault();});
 modal.addEventListener("close",()=>{if(!modal.open)shareDraft=null;});
+function selectHistory(id){
+  selectedHistory=id;
+  remoteHistory=null;
+  historyRequest=null;
+  historyError="";
+  deletionSelection("events").clear();
+  selectionAnchors.delete("events");
+}
+function renderHistory(){
+  const results=root.querySelector("#history-results");
+  if(!results)return;
+  const action=document.activeElement?.dataset.act;
+  const restoreFocus=results.contains(document.activeElement)&&["more-history","retry-history"].includes(action);
+  results.innerHTML=historyResults();
+  refreshSelectionBars(results);
+  if(restoreFocus){
+    const next=results.querySelector('[data-act="more-history"],[data-act="retry-history"],[role="alert"]');
+    (next||root.querySelector('#history-share + .dropdown button'))?.focus({preventScroll:true});
+  }
+}
 async function loadHistory(older=false){
   const id=selectedHistory;
-  if(!id)return;
+  const before=older?remoteHistory?.nextBefore:undefined;
+  if(!id||historyRequest||(older&&!before))return;
+  const request={};
+  historyRequest=request;
   try{
-    const value=await api("events",{id,before:older?remoteHistory.nextBefore:undefined});
-    if(id===selectedHistory){remoteHistory=older?{...value,events:[...remoteHistory.events,...value.events]}:value;draw();}
-  }catch(err){if(id===selectedHistory){remoteHistory={events:[]};draw();}toast(err.message);}
+    const value=await api("events",{id,before});
+    if(historyRequest!==request)return;
+    historyError="";
+    remoteHistory=older?{...value,events:[...remoteHistory.events,...value.events]}:value;
+  }catch(err){
+    if(historyRequest!==request)return;
+    historyError=err.message;
+  }finally{
+    if(historyRequest===request){
+      historyRequest=null;
+      renderHistory();
+    }
+  }
 }
+function positionRowMenu(menu){
+  const items=menu.querySelector(".row-menu-items");
+  const anchor=menu.querySelector("summary").getBoundingClientRect();
+  const dialog=menu.closest(".modal-content")||menu.closest("dialog");
+  const bounds=dialog?.getBoundingClientRect();
+  const dockTop=!dialog&&menu.closest("#root")&&!listen.hidden?listen.getBoundingClientRect().top:Infinity;
+  const inset=8;
+  const top=Math.max(0,(bounds?.top??0)+(dialog?.clientTop??0))+inset;
+  const bottom=Math.min(document.documentElement.clientHeight,dockTop,
+    bounds?bounds.top+dialog.clientTop+dialog.clientHeight:Infinity)-inset;
+  const left=Math.max(0,(bounds?.left??0)+(dialog?.clientLeft??0))+inset;
+  const right=Math.min(document.documentElement.clientWidth,
+    bounds?bounds.left+dialog.clientLeft+dialog.clientWidth:Infinity)-inset;
+  const below=Math.max(0,bottom-anchor.bottom-4);
+  const above=Math.max(0,anchor.top-top-4);
+  items.style.maxWidth=Math.max(1,Math.min(right-left,Math.max(right-anchor.left,anchor.right-left)))+"px";
+  const openUp=items.scrollHeight+2>below&&above>below;
+  menu.classList.toggle("row-menu-up",openUp);
+  menu.classList.toggle("row-menu-start",anchor.right-items.offsetWidth<left&&right-anchor.left>anchor.right-left);
+  items.style.maxHeight=Math.max(1,openUp?above:below)+"px";
+}
+document.addEventListener("toggle",event=>{
+  if(event.target.matches?.(".row-menu[open]"))positionRowMenu(event.target);
+  const pending=event.target.matches?.(".version-file[open]")&&event.target.querySelector("[data-checksum]");
+  if(pending&&!pending.dataset.loading){
+    pending.dataset.loading="true";
+    pending.textContent="Carregando SHA-256…";
+    const version=at("versions",pending.dataset.checksum);
+    api("versions/"+pending.dataset.checksum).then(({sha256})=>{
+      if(version)version.sha256=sha256;
+      pending.outerHTML=facts([["SHA-256",sha256]]);
+    }).catch(error=>{pending.textContent=error.message;delete pending.dataset.loading;});
+  }
+},true);
+window.addEventListener("resize",()=>{
+  document.querySelectorAll(".row-menu[open]").forEach(positionRowMenu);
+});
+document.addEventListener("keydown",event=>{
+  if(event.shiftKey&&event.key===" "&&event.target.matches?.("[data-library-version],[data-delete-kind]")){
+    event.preventDefault();
+    selectCheckbox(event.target,!event.target.checked,true);
+    return;
+  }
+  if(event.key!=="Escape")return;
+  const menu=event.target.closest(".row-menu[open]");
+  if(!menu)return;
+  event.preventDefault();
+  menu.open=false;
+  menu.querySelector("summary").focus();
+});
 document.addEventListener("click",async event=>{
+  if(event.target.matches?.("[data-library-version],[data-delete-kind]")){
+    selectCheckbox(event.target,event.target.checked,event.shiftKey);
+  }
+  const currentMenu=event.target.closest(".row-menu");
+  for(const menu of document.querySelectorAll(".row-menu[open]")){
+    if(menu!==currentMenu)menu.open=false;
+  }
   const el=event.target.closest("[data-act]");if(!el)return;
+  if(currentMenu){
+    currentMenu.querySelector("summary").focus();
+    currentMenu.open=false;
+  }
   const act=el.dataset.act,id=el.dataset.id;
   try{
-    if(act==="close"){event.preventDefault();if(!shareDraft?.pending)modal.close();}
+    if(act==="close"){event.preventDefault();if(!modalBusy())modal.close();}
     else if(act==="show-menu"){drawer.innerHTML=navigation(true);drawer.showModal();drawer.querySelector('[aria-current="page"]').focus();}
     else if(act==="hide-menu"){drawer.close();}
     else if(act==="nav"){if(drawer.open)drawer.close();navigateTo(Number(id));}
-    else if(act==="sub"){sub=id;filter="";draw();}
+    else if(act==="sub"){
+      if(sub===id)return;
+      resetSelectionMode();sub=id;filter="";listPages.set(sub,0);draw();
+      root.querySelector('.tabs button.active')?.focus({preventScroll:true});
+    }
+    else if(act==="list-page"){
+      const key=panel===0?sub:panel===1?"shares":"recipients";
+      listPages.set(key,(listPages.get(key)||0)+Number(id));
+      draw();
+      (root.querySelector('.list-pages [data-id="'+id+'"]:enabled')||
+        root.querySelector(".list-pages button:enabled"))?.focus({preventScroll:true});
+    }
+    else if(act==="share-page"){
+      const form=el.closest("form");
+      listPages.set("share-content",(listPages.get("share-content")||0)+Number(id));
+      updateShareContent(form);
+      (form.querySelector('.list-pages [data-id="'+id+'"]:enabled')||
+        form.querySelector(".list-pages button:enabled"))?.focus({preventScroll:true});
+    }
     else if(act==="import")importForm(id);
+    else if(act==="import-for-share")importForm("","share");
+    else if(act==="import-for-playlist")importForm("","playlist",id);
     else if(act==="listen"){if(modal.open)modal.close();preview(id);}
     else if(act==="stop-preview")stopPreview();
-    else if(act==="share-current")shareForm(versionPicker.value);
-    else if(act==="share-track")shareForm(id);
-    else if(act==="detail")demoDetail(id);
+    else if(act==="share-current"&&versionPicker.value)shareForm([versionPicker.value],"track");
+    else if(act==="share-track")shareForm([id],"track");
+    else if(act==="share-selection"){
+      const selected=selectedLibraryVersions();
+      if(selected.length>1)shareForm(selected,"playlist");
+    }
+    else if(act==="share-playlist")shareForm(playlistVersions(id),"playlist",at("playlists",id)?.title);
+    else if(act==="delete-item"||act==="delete-selected")confirmDeletion(el.dataset.kind,act==="delete-item"?[id]:deletionIds(el.dataset.kind));
+    else if(act==="delete-execute")await executeDeletion();
+    else if(act==="delete-cancel"){if(!pendingDeletion?.busy)deleteDialog.close();}
+    else if(act==="toggle-selection")toggleSelection(el);
+    else if(act==="select-all")toggleAllSelection(el);
+    else if(act==="pick-primary")pickPrimary(id);
+    else if(act==="set-primary")await selectPrincipal(id);
+    else if(act==="detail"){selectingVersions=false;deletionSelection("versions").clear();selectionAnchors.delete("versions");demoDetail(id);}
     else if(act==="new-recipient")recipientForm();
     else if(act==="recipient-detail")recipientDetail(id);
     else if(act==="edit-playlist")playlistForm(id);
@@ -742,28 +1495,58 @@ document.addEventListener("click",async event=>{
     else if(act==="share-add-recipient")switchShareRecipient(true);
     else if(act==="share-select-recipient")switchShareRecipient(false);
     else if(act==="more-history")await loadHistory(true);
+    else if(act==="retry-history")await loadHistory();
+    else if(act==="manage-history"){
+      selectHistory(id);navigateTo(3);
+      await loadHistory();
+      root.querySelector('[data-act="toggle-selection"]')?.focus();
+    }
     else if(act==="move-up"){const row=el.parentElement;if(row.previousElementSibling)row.parentElement.insertBefore(row,row.previousElementSibling);}
     else if(act==="link")showLink(await api("link",{id}),savedShareSummary(at("shares",id)));
     else if(act==="copy")await copyShareLink();
-    else if(act==="logout"){await api("logout",{});state=null;report=null;csrf="";remoteHistory=null;selectedHistory="";login();}
-    else if(act==="archive"){await api("demo",{id,action:"archive"});modal.close();await refresh();}
-    else if(act==="delete" || act==="confirm-revoke"){
-      const deletion=act==="delete";
-      dialog(deletion?"Excluir demo?":"Revogar acesso?",'<p>'+ (deletion?"As versões desta demo e suas cópias na biblioteca local serão excluídas.":"O acesso será encerrado na distribuição. A revogação é permanente.")+'</p><div class="actions section">'+button(deletion?"do-delete":"do-revoke",deletion?"Excluir demo":"Revogar acesso",id,"danger")+button("close","Cancelar")+'</div>');
-    }else if(act==="do-delete" || act==="do-revoke"){await api(act==="do-delete"?"demo":"revoke",{id,action:"delete"});if(act==="do-delete"&&at("versions",versionPicker.value)?.demo_id===id)stopPreview();modal.close();await refresh();}
+    else if(act==="logout"){await api("logout",{});resetSelectionMode();selectHistory("");state=null;report=null;csrf="";login();}
+    else if(act==="archive"){await api("demo",{id,action:"archive"});modal.close();await refresh(["demos","history"]);}
+    else if(act==="confirm-revoke"){
+      dialog("Revogar acesso?",'<p>O acesso será encerrado na distribuição. A revogação é permanente.</p><div class="actions section">'+button("do-revoke","Revogar acesso",id,"danger")+button("close","Cancelar")+'</div>');
+    }else if(act==="do-revoke"){await api("revoke",{id});modal.close();await refresh(["shares","history"]);}
     else if(act==="usage"){const u=await api("usage");document.querySelector("#usage").innerHTML=facts([["Armazenamento",(u.storedBytes/1048576).toFixed(1)+" / "+(u.storageLimit/1048576).toFixed(1)+" MiB"],["Operações",u.operations+" / "+u.operationLimit],["Mês",u.month]]);}
     else if(act==="backup"){el.disabled=true;const r=await api("backup",{});document.querySelector("#backup-result").innerHTML=facts([["Backup criado",r.file]]);}
   }catch(err){
-    if(modal.open){let msg=modal.querySelector(".error");if(!msg){msg=document.createElement("p");msg.className="error";modal.append(msg);}msg.textContent=err.message;}else toast(err.message);
+    if(modal.open){
+      let msg=modal.querySelector(".error");
+      if(!msg){
+        msg=document.createElement("p");msg.className="error";msg.setAttribute("role","alert");
+        modal.querySelector(".modal-content").prepend(msg);
+      }
+      msg.textContent=err.message;
+      msg.scrollIntoView({block:"nearest"});
+    }else toast(err.message);
   }finally{el.disabled=false;}
 });
-document.addEventListener("input",event=>{if(event.target.id==="search"){filter=event.target.value;document.querySelector("#library-rows").innerHTML=libraryRows();}});
+document.addEventListener("input",event=>{
+  if(event.target.id!=="search")return;
+  filter=event.target.value;
+  listPages.set(sub,0);
+  document.querySelector("#library-rows").innerHTML=libraryRows();
+  refreshSelectionBars(root);
+});
 document.addEventListener("input",event=>{
   const input=event.target,form=input.form;
+  if(input.matches("[data-version-search]")){
+    const browser=input.closest(".version-browser");
+    let found=false;
+    browser.querySelectorAll("[data-version-label]").forEach(item=>{
+      item.hidden=!versionMatches(item.dataset.versionLabel,input.value);
+      found ||= !item.hidden;
+    });
+    browser.querySelector("[data-version-empty]").hidden=found;
+    refreshSelectionBars(browser);
+  }
   if(!shareDraft||form?.dataset.form!=="share-wizard")return;
-  if(shareDraft.step===0&&["filter","versions","playlists"].includes(input.name)){
+  if(shareDraft.step===0&&["filter","versions"].includes(input.name)){
     readShareStep(form);
-    updateShareContent(form);
+    if(input.name==="filter")listPages.set("share-content",0);
+    updateShareContent(form,input.name==="filter");
   }
   if(shareDraft.step===2&&input.name==="mode"){
     readShareStep(form);
@@ -779,33 +1562,53 @@ document.addEventListener("change",event=>{
   const title=input.form.elements.namedItem("title");
   if(title&&!title.value.trim())title.value=input.files[0].name.replace(/\.[^.]+$/,"").slice(0,180);
 });
-document.addEventListener("change",event=>{if(event.target.id==="history-share"){selectedHistory=event.target.value;remoteHistory=null;draw();loadHistory();}});
+document.addEventListener("change",event=>{
+  if(event.target.id!=="history-share")return;
+  resetSelectionMode();
+  selectHistory(event.target.value);
+  renderHistory();
+  void loadHistory();
+});
 document.addEventListener("submit",async event=>{
   const f=event.target.closest("form[data-form]");if(!f)return;event.preventDefault();
   const operation=f.dataset.form,raw=new FormData(f),data=Object.fromEntries(raw);
   if(operation==="share-wizard"){await advanceShare(f);return;}
   const submit=f.querySelector("button.primary"),err=f.querySelector(".error"),busy=f.querySelector(".busy");
+  const resume=operation==="import"?f.dataset.resume:"";
   if(submit.disabled)return;
+  if(resume)f.setAttribute("aria-busy","true");
   submit.disabled=true;err.textContent="";busy.textContent=({publish:shareProcessing,import:"Importando e analisando o áudio…",investigate:"Analisando o arquivo…"}[operation]||"");
   try{
-    let result;
-    if(operation==="import"||operation==="investigate"){
+    let result=resume?completedImports.get(f):undefined;
+    if(!result&&(operation==="import"||operation==="investigate")){
       const file=data.file;delete data.file;data.suffix=file.name.includes(".")?"."+file.name.split(".").pop().toLowerCase():"";
       data.speed=raw.has("speed");
       if(file.size>512*1024**2)throw new Error("O máximo por arquivo é 512 MiB.");
       const bytes=new TextEncoder().encode(JSON.stringify(data));
       result=await api(operation,undefined,{"X-Studio-Metadata":btoa(String.fromCharCode(...bytes))},file);
-    }else{
+      if(resume)completedImports.set(f,result);
+    }else if(!result){
       if(operation==="playlist")data.items=raw.getAll("items");
+      if(operation==="login")data.remember=raw.has("remember");
       result=await api(operation,data);
     }
     if(operation==="login")csrf=result.csrf;
     if(operation==="investigate")report=result;
+    if(resume){
+      if(!modal.open||!modal.contains(f))return;
+      await refresh(mutationSections.import);
+      if(!modal.open||!modal.contains(f))return;
+      const imported=at("versions",result.id);
+      if(!imported)throw new Error("A faixa foi importada. Atualize a página para localizá-la.");
+      if(resume==="share")shareForm([imported.id],"track");
+      else playlistForm(f.dataset.playlist,imported.demo_id);
+      return;
+    }
     if(modal.open)modal.close();
-    await refresh();
+    await refresh(mutationSections[operation]);
     if(operation==="publish")showLink(result,savedShareSummary(at("shares",data.id)));
     else if(operation==="import"){sub="ativas";filter="";navigateTo(0,false);preview(result.id,false);toast("Demo importada. Aperte play para ouvir.");}
     else if(operation!=="login" && operation!=="investigate")toast("Alterações salvas.");
-  }catch(error){err.textContent=error.message;}finally{busy.textContent="";submit.disabled=false;}
+  }catch(error){err.textContent=error.message;}finally{busy.textContent="";submit.disabled=false;f.removeAttribute("aria-busy");}
 });
 refresh().then(restoreDetails).catch(err=>{if(!state)login();else toast(err.message);});

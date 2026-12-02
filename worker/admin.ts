@@ -1,9 +1,10 @@
 import { Hono } from 'hono'
-import { bounded, budgets, cleanup, digest, equalSecrets, Fault, integer, isLocal, iso, json, mac, now, operation, plain, requireValue, secretPattern, str, token, uuid } from './shared'
+import { bounded, budgets, cleanup, digest, equalSecrets, Fault, integer, isLocal, iso, json, mac, now, operation, plain, requestOrigin, requireValue, secretPattern, str, token, uuid } from './shared'
 import type { App, Ctx } from './shared'
 
 export const admin = new Hono<App>()
 admin.use('*', async (c,next) => {
+  requireValue(!c.env.PUBLIC_ORIGIN || requestOrigin(c)!==c.env.PUBLIC_ORIGIN,404,'not_found')
   const credential = c.req.header('Authorization') || ''
   requireValue(c.env.ADMIN_TOKEN?.length >= 32 && credential.length <= 1024 &&
     await equalSecrets(credential,'Bearer '+c.env.ADMIN_TOKEN),401,'admin_required')
@@ -86,6 +87,24 @@ function validateManifest(bytes: Uint8Array, count: number) {
   requireValue(index===count,400,'invalid_manifest')
 }
 export const objectKey = (share:string,track:string,name:string) => 'marked/'+share+'/'+track+'/'+name
+
+admin.post('/shares/:id/ready',async c => {
+  const {id} = c.req.param()
+  const {objects} = await json(c, 48*1024)
+  requireValue(uuid.test(id) && Array.isArray(objects) && objects.length > 0 && objects.length <= 200)
+  const entries = objects.map(raw => {
+    requireValue(Array.isArray(raw) && raw.length === 3)
+    const [track,name,hash] = raw.map(value => str(value,64))
+    requireValue(uuid.test(track) && /^(index\.m3u8|seg\d{5}\.ts)$/.test(name) && /^[a-f0-9]{64}$/.test(hash))
+    return [track,name,hash]
+  })
+  const rows = await c.env.DB.prepare(`SELECT CAST(w.key AS INTEGER) AS position
+    FROM json_each(?) w JOIN objects o ON o.share_id=? AND o.track_id=json_extract(w.value,'$[0]')
+    AND o.name=json_extract(w.value,'$[1]') AND o.digest=json_extract(w.value,'$[2]')
+    JOIN shares s ON s.id=o.share_id WHERE o.ready=1 AND s.state IN ('draft','active')`)
+    .bind(JSON.stringify(entries),id).all<{position:number}>()
+  return c.json({ready:rows.results.map(row=>row.position)})
+})
 
 admin.put('/shares/:id/tracks/:track/objects/:name',async c => {
   const {id,track,name} = c.req.param()
@@ -186,6 +205,14 @@ admin.get('/shares/:id/events',async c => {
   const {results} = await c.env.DB.prepare('SELECT id,kind,at,track_id AS trackId FROM events WHERE share_id=? AND id<? ORDER BY id DESC LIMIT 200')
     .bind(c.req.param('id'),before).all<{id:number,kind:string,at:number,trackId:string|null}>()
   return c.json({events:results.map(e=>({...e,at:iso(e.at)})),nextBefore:results.length===200 ? results.at(-1)?.id : null})
+})
+admin.delete('/shares/:id/events', async c => {
+  const {ids} = await json(c, 4096)
+  requireValue(Array.isArray(ids) && ids.length > 0 && ids.length <= 200)
+  const events = ids.map(id => integer(id, 1, Number.MAX_SAFE_INTEGER))
+  await c.env.DB.prepare('DELETE FROM events WHERE share_id=? AND id IN (SELECT value FROM json_each(?))')
+    .bind(c.req.param('id'), JSON.stringify(events)).run()
+  return c.json({deleted:true})
 })
 admin.get('/shares/:id/dev-mail',async c => {
   requireValue(isLocal(c) && c.env.DEV_MAIL==='1',404,'unavailable')

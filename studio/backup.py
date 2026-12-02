@@ -90,7 +90,7 @@ def restore(archive,home):
         credentials(stage)
         with contextlib.closing(sqlite3.connect(stage / "studio.sqlite3")) as db:
             if (db.execute("PRAGMA integrity_check").fetchone()[0] != "ok" or db.execute("PRAGMA foreign_key_check").fetchone()
-                    or db.execute("PRAGMA user_version").fetchone()[0] != 1):
+                    or db.execute("PRAGMA user_version").fetchone()[0] not in (1, 2)):
                 raise Invalid("O banco recuperado não passou na verificação de integridade.")
             if db.execute("SELECT 1 FROM share_tracks WHERE watermark IS NOT NULL LIMIT 1").fetchone():
                 if not {"keys/payload-hmac.key", "keys/audiowmark.key"} <= names:

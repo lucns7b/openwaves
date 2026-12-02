@@ -5,8 +5,9 @@ from pathlib import Path
 import tempfile
 import threading
 import unittest
+from uuid import uuid4
 from zipfile import ZipFile
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from studio.cloud import Offline
 
 from studio.backup import backup, restore
@@ -20,6 +21,108 @@ class StudioTests(unittest.TestCase):
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
         self.root = Path(self.directory.name)
+
+    def test_primary_version_persists_and_drives_playlist_shares(self):
+        studio = Studio(self.root / "live", cloud=Mock())
+        demo, other, older, latest, foreign = [str(uuid4()) for _ in range(5)]
+        with studio.store.connect() as db:
+            db.executemany("INSERT INTO demos(id,title,description,created) VALUES(?,?,?,?)",
+                           ((demo,"Faixa","","today"),(other,"Outra","","today")))
+            db.executemany("INSERT INTO versions VALUES(?,?,?,?,?,?,?,?)", (
+                (older,demo,"v1","1",".wav",10,"hash","[1]"),
+                (latest,demo,"v2","2",".wav",12,"hash","[1]"),
+                (foreign,other,"v1","1",".wav",10,"hash","[1]"),
+            ))
+        playlist = studio.playlist({"title":"Playlist","items":[demo]})["id"]
+        with self.assertRaises(Invalid):
+            studio.set_primary_version({"demo":demo,"version":foreign})
+        studio.set_primary_version({"demo":demo,"version":older})
+        reopened = Studio(studio.store.home, cloud=Mock())
+        selected = next(item for item in reopened.state()["demos"] if item["id"] == demo)
+        self.assertEqual(selected["primary_version_id"], older)
+        summary = reopened.state(include_checksums=False, sections={"versions"})
+        self.assertEqual(set(summary), {"versions"})
+        self.assertNotIn("sha256", summary["versions"][0])
+        recipient = reopened.recipient({"name":"Ouvinte"})["id"]
+        reopened.share({"recipient":recipient,"mode":"link","playlists":[playlist],"maxSessions":1,"sessionMinutes":60})
+        self.assertEqual(reopened.state()["shareTracks"][0]["version_id"], older)
+
+    def test_multi_version_deletion_restores_audio_after_disk_error(self):
+        media = Mock()
+        media.inspect_audio.return_value = {"duration":2,"sha256":"hash","peaks":[1]}
+        studio = Studio(self.root / "live", cloud=Mock(), media=media)
+        source = self.root / "input.wav"
+        source.write_bytes(b"version 1")
+        first = studio.import_audio(source, {"title":"Faixa", "label":"v1"})["id"]
+        demo = studio.state()["demos"][0]["id"]
+        source.write_bytes(b"version 2")
+        second = studio.import_audio(source, {"demo_id":demo, "label":"v2"})["id"]
+        originals = studio.store.home / "originals"
+        unlink, rename = Path.unlink, Path.rename
+        attempted = set()
+
+        def fail_second(path, action, *args, **kwargs):
+            if path.parent == originals:
+                attempted.add(path)
+                if len(attempted) == 2:
+                    raise PermissionError("fixture")
+            return action(path, *args, **kwargs)
+
+        with patch.object(Path,"unlink",lambda path,*a,**kw:fail_second(path,unlink,*a,**kw)):
+            with patch.object(Path,"rename",lambda path,*a,**kw:fail_second(path,rename,*a,**kw)):
+                result = studio.delete({"kind":"demos", "ids":[demo]})
+        self.assertIn(demo, result["failed"])
+        self.assertEqual((originals / (first+".wav")).read_bytes(), b"version 1")
+        self.assertEqual((originals / (second+".wav")).read_bytes(), b"version 2")
+        self.assertEqual(len(studio.state()["versions"]), 2)
+
+    def test_startup_recovers_interrupted_removal(self):
+        media = Mock()
+        media.inspect_audio.return_value = {"duration":2,"sha256":"hash","peaks":[1]}
+        studio = Studio(self.root / "live", cloud=Mock(), media=media)
+        source = self.root / "input.wav"
+        source.write_bytes(b"original")
+        version = studio.import_audio(source, {"title":"Faixa", "label":"v1"})["id"]
+        original = studio.store.home / "originals" / (version + ".wav")
+        staging = studio.store.home / "pending-delete" / "originals"
+        staging.mkdir(parents=True)
+        original.rename(staging / original.name)
+        orphan = staging / (str(uuid4()) + ".wav")
+        orphan.write_bytes(b"already removed")
+        Store(studio.store.home)
+        self.assertEqual(original.read_bytes(), b"original")
+        self.assertEqual(list(staging.iterdir()), [])
+
+    def test_cached_preview_remains_available_while_another_is_prepared(self):
+        store = Store(self.root / "live")
+        studio = Studio(store.home, cloud=Mock())
+        version = str(uuid4())
+        with store.connect() as db:
+            db.execute("INSERT INTO demos(id,title,description,created) VALUES('d','Faixa','','today')")
+            db.execute("INSERT INTO versions VALUES(?,'d','v1','today','.wav',2,'hash','[1]')", (version,))
+        folder = store.home / "previews"
+        folder.mkdir()
+        (folder / (version + ".mp3")).write_bytes(b"fixture")
+        with LocalServer(("127.0.0.1",0),studio) as server:
+            thread = threading.Thread(target=server.serve_forever)
+            thread.start()
+            conn = http.client.HTTPConnection("127.0.0.1",server.server_port,timeout=2)
+            try:
+                password = (store.home / "admin-login.txt").read_text()
+                conn.request("POST","/api/login",json.dumps({"password":password}),
+                             {"Content-Type":"application/json","Origin":f"http://127.0.0.1:{server.server_port}"})
+                login = conn.getresponse()
+                cookie = login.getheader("Set-Cookie").split(";",1)[0]
+                login.read()
+                with server.preview_lock:
+                    conn.request("GET","/api/preview/"+version,headers={"Cookie":cookie,"Range":"bytes=0-2"})
+                    preview = conn.getresponse()
+                    self.assertEqual(preview.status,206)
+                    self.assertEqual(preview.read(),b"fix")
+            finally:
+                conn.close()
+                server.shutdown()
+                thread.join()
 
     def test_backup_preserves_forensic_records_and_login(self):
         store = Store(self.root / "live")
@@ -43,6 +146,19 @@ class StudioTests(unittest.TestCase):
         with self.assertRaises(Invalid):
             restore(archive, self.root / "recovered")
         self.assertFalse((self.root / "outside").exists())
+
+    def test_recipient_email_can_be_added_without_changing_existing_invite(self):
+        studio = Studio(self.root / "live", cloud=Mock())
+        recipient = studio.recipient({"name":"Ouvinte"})["id"]
+        with studio.store.connect() as db:
+            db.execute("""INSERT INTO shares(id,recipient_id,recipient,email,mode,max_sessions,session_minutes,allow_seek,created)
+                          VALUES('s',?,'Ouvinte','','link',1,60,1,'today')""", (recipient,))
+        email = {"id":recipient, "email":"ouvinte@example.test"}
+        self.assertEqual(studio.add_recipient_email(email), email)
+        self.assertEqual(studio.add_recipient_email(email), email)
+        with self.assertRaises(Invalid):
+            studio.add_recipient_email({"id":recipient, "email":"outro@example.test"})
+        self.assertEqual(studio._share("s")["email"], "")
 
     def test_damaged_credentials_stop_startup(self):
         for relative in ("admin-login.txt", "keys/links.hex"):
@@ -81,6 +197,33 @@ class StudioTests(unittest.TestCase):
             studio.publish(share)
         media.render.assert_not_called()
         cloud.call.assert_not_called()
+
+    def test_publication_retry_sends_only_missing_files(self):
+        studio = Studio(self.root / "live", cloud=Mock())
+        uploaded_file = self.root / "seg00000.ts"
+        pending_file = self.root / "index.m3u8"
+        pending_file.write_bytes(b"synthetic manifest")
+        digest = hashlib.sha256(pending_file.read_bytes()).hexdigest()
+        requests = []
+
+        def call(method, path, payload=None, file=None):
+            requests.append((method, path))
+            if path.endswith("/ready"):
+                self.assertEqual(payload["objects"], [
+                    ("track", "seg00000.ts", "0"*64), ("track", "index.m3u8", digest)
+                ])
+                return {"ready": [0]}
+            if method == "PUT":
+                self.assertEqual(file.read(), b"synthetic manifest")
+            return {}
+
+        studio.upload_package(call, "fixture", {}, [
+            ("track", uploaded_file, "0"*64), ("track", pending_file, digest)
+        ])
+        self.assertEqual(requests, [
+            ("POST", "shares"), ("POST", "shares/fixture/ready"),
+            ("PUT", "shares/fixture/tracks/track/objects/index.m3u8"), ("POST", "shares/fixture/publish"),
+        ])
 
     def test_share_reuses_requested_id_for_the_same_google_invite(self):
         media = Mock()

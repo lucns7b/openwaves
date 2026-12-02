@@ -78,6 +78,10 @@ const notices: Readonly<Partial<Record<string, AccessNotice>>> = {
     title: 'Limite de reproduções atingido',
     detail: 'As reproduções deste convite foram usadas. Pausar e retomar uma faixa iniciada nesta sessão mantém a mesma reprodução.',
   },
+  stream_budget_reached: {
+    title: 'Limite de transmissão atingido',
+    detail: 'O limite mensal de transmissão foi atingido. Fale com quem enviou o convite.',
+  },
   grant_unavailable: {
     title: 'Reprodução indisponível',
     detail: 'Atualize a sala para recuperar a autorização desta faixa.',

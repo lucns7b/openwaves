@@ -88,22 +88,21 @@ async function capture(browser,viewport){
     await save('importacao')
     await page.keyboard.press('Escape')
     await page.getByRole('button',{name:tracks[0].title,exact:true}).click()
-    await page.getByRole('button',{name:'Forma de onda'}).click()
     const slider = page.getByRole('slider',{name:'Buscar na forma de onda'})
     const box = await slider.boundingBox()
     await page.locator('#studio-wave canvas').first().waitFor()
-    await page.waitForFunction(()=>document.querySelector('#listen audio').currentTime>.2)
+    await page.waitForFunction(()=>document.querySelector('#listen [data-preview-active]').currentTime>.2)
     if(box){
       await page.mouse.move(box.x+box.width*.25,box.y+box.height*.5)
       await page.mouse.down()
       await page.mouse.move(box.x+box.width*.42,box.y+box.height*.5,{steps:10})
       await page.mouse.up()
-      await page.waitForFunction(()=>document.querySelector('#listen audio').currentTime>10)
+      await page.waitForFunction(()=>document.querySelector('#listen [data-preview-active]').currentTime>10)
     }
     await save('player')
     await page.getByRole('button',{name:'Fechar player'}).click()
     await page.locator('.demo-row').first().getByRole('button',{name:'Compartilhar'}).click()
-    for(const step of ['content','recipient','access','review']){
+    for(const step of ['recipient','access','review']){
       await page.locator('[data-share-step='+step+']').waitFor()
       await save('convite-'+step)
       if(step!=='review')await page.getByRole('button',{name:'Continuar',exact:true}).click()

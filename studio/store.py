@@ -67,9 +67,67 @@ class Store:
         ensure_secret(self.home / "admin-login.txt", secrets.token_urlsafe(30))
         self.login, self.link_key = credentials(self.home)
         with self.connect() as db:
-            if db.execute("PRAGMA user_version").fetchone()[0] > 1:
+            version = db.execute("PRAGMA user_version").fetchone()[0]
+            if version > 2:
                 raise Invalid("O banco foi criado em uma versão mais recente.")
             db.executescript((PACKAGE / "schema.sql").read_text(encoding="utf8"))
+            if version == 1:
+                db.executescript("""
+                    BEGIN IMMEDIATE;
+                    ALTER TABLE history RENAME TO history_previous;
+                    CREATE TABLE history(id INTEGER PRIMARY KEY AUTOINCREMENT,action TEXT NOT NULL,resource TEXT NOT NULL,created TEXT NOT NULL);
+                    INSERT INTO history SELECT * FROM history_previous;
+                    DROP TABLE history_previous;
+                    PRAGMA user_version=2;
+                    COMMIT;
+                """)
+            elif version == 0:
+                db.execute("PRAGMA user_version=2")
+            db.execute("CREATE INDEX IF NOT EXISTS history_by_created ON history(created)")
+            self.prune_history(db)
+        self.recover_audio_deletions()
+
+    def recover_audio_deletions(self):
+        staging = self.home / "pending-delete"
+        if not staging.is_dir():
+            return
+        with self.connect() as db:
+            for kind in ("originals", "previews"):
+                folder = staging / kind
+                if not folder.is_dir():
+                    continue
+                for path in folder.iterdir():
+                    if not path.is_file():
+                        continue
+                    original = self.home / kind / path.name
+                    if db.execute("SELECT 1 FROM versions WHERE id=?", (path.stem,)).fetchone() and not original.exists():
+                        original.parent.mkdir(mode=0o700, exist_ok=True)
+                        path.rename(original)
+                    else:
+                        with contextlib.suppress(OSError):
+                            path.unlink()
+
+    @contextlib.contextmanager
+    def stage_audio_deletion(self, paths):
+        moved = []
+        try:
+            for path in paths:
+                staged = self.home / "pending-delete" / path.parent.name / path.name
+                staged.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                try:
+                    path.rename(staged)
+                except FileNotFoundError:
+                    continue
+                moved.append((staged, path))
+            yield
+        except BaseException:
+            for staged, path in reversed(moved):
+                staged.rename(path)
+            raise
+        else:
+            for staged, _ in moved:
+                with contextlib.suppress(OSError):
+                    staged.unlink(missing_ok=True)
 
     def valid_login(self, supplied):
         return isinstance(supplied, str) and hmac.compare_digest(self.login, hashlib.sha256(supplied.encode()).digest())
@@ -78,8 +136,8 @@ class Store:
         return hmac.new(self.link_key, share_id.encode("ascii"), hashlib.sha256).hexdigest()
 
     @contextlib.contextmanager
-    def connect(self):
-        db = sqlite3.connect(self.database, timeout=20)
+    def connect(self, database=None):
+        db = sqlite3.connect(database or self.database, timeout=20)
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys=ON")
         try:
@@ -100,5 +158,7 @@ class Store:
 
     def log(self, db, action, resource=""):
         db.execute("INSERT INTO history(action,resource,created) VALUES (?,?,?)", (action, resource, now()))
+
+    def prune_history(self, db):
         db.execute("""DELETE FROM history WHERE created < strftime('%Y-%m-%dT%H:%M:%fZ','now',
             '-' || (SELECT value FROM settings WHERE key='retention') || ' days')""")

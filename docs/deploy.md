@@ -15,3 +15,24 @@ A rota administrativa verifica uma credencial Bearer longa e independente. Guard
 A sala entrega o conteúdo ao ouvinte mesmo quando o estúdio estiver desligado. Para atualizar o branding da página, altere `web/brand.ts` e a imagem da sala antes do build. O nome mostrado no estúdio pode ser alterado nas configurações.
 
 Para habilitar convites com Google, siga a configuração do [login com Google](google-oauth.md).
+
+## Sala via túnel WSL
+
+Para servir a sala a partir de um host com Docker e cloudflared, use o projeto Compose separado:
+
+```bash
+docker compose -p openwaves-tunnel -f compose.yaml -f compose.tunnel.yml up -d --build --wait
+```
+
+O conector no WSL encaminha `play.sunse7.com.br` para `http://127.0.0.1:18887`, preservando o hostname público. Mantenha `/api/admin` fora do ingresso público. O Studio deste projeto fica em `http://localhost:18865` e usa volumes próprios. O host precisa permanecer ligado, com WSL, Docker e o conector ativos.
+
+No WSL, configure as variáveis abaixo em `~/.config/openwaves/tunnel.env`, com permissão `0600`, e recrie o serviço `worker` do projeto `openwaves-tunnel`. Esse arquivo é lido pelo Compose e deve permanecer fora do repositório.
+
+```dotenv
+GOOGLE_CLIENT_ID=
+GOOGLE_CLIENT_SECRET=
+RESEND_API_KEY=
+MAIL_FROM="OpenWaves <acesso@notificacoes.sunse7.com.br>"
+```
+
+Cadastre `https://play.sunse7.com.br/api/rooms/google/callback` no cliente OAuth de produção. O remetente precisa usar o domínio verificado no Resend. A caixa de teste é desativada nesse modo.

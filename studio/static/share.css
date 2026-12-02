@@ -1,7 +1,6 @@
 #dialog:has(.share-flow, .share-detail, .share-result) {
   width: min(960px, calc(100vw - 32px));
   max-height: calc(100dvh - 36px);
-  padding: 20px 24px 0;
   border: 1px solid var(--rule-strong);
   border-radius: var(--radius);
   background: var(--bg);
@@ -23,7 +22,6 @@
 }
 #dialog:has(.share-detail, .share-result) {
   width: min(760px, calc(100vw - 32px));
-  padding-bottom: 24px;
 }
 
 .share-sr {
@@ -128,13 +126,8 @@
   align-items: start;
   min-height: 280px;
   padding-bottom: 16px;
-  animation: share-step-enter var(--motion-panel) ease-out both;
 }
 .share-step-review { grid-template-columns: minmax(0, 1fr); }
-@keyframes share-step-enter {
-  from { opacity: 0.6; transform: translateY(2px); }
-  to { opacity: 1; transform: translateY(0); }
-}
 
 .share-step-body { display: grid; gap: 12px; min-width: 0; }
 .share-step-body h3 { outline: none; font-size: 17px; font-weight: 600; line-height: 1.2; color: var(--white); }
@@ -319,15 +312,15 @@
 .share-detail .busy:empty, .share-copy-feedback:empty { display: none; }
 .share-link { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 8px; }
 .share-link input { font-family: var(--mono); font-size: 12.5px; }
+.share-stepper.share-stepper-short { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.share-open-link { grid-column: 1 / -1; justify-self: start; text-underline-offset: 4px; }
 .share-copy-feedback { font-family: var(--mono); color: var(--white); font-size: 12px; }
 
 @media (max-width: 720px) {
   #dialog:has(.share-flow, .share-detail, .share-result) {
     width: calc(100vw - 20px);
     max-height: calc(100dvh - 20px);
-    padding: 14px 14px 0;
   }
-  #dialog:has(.share-detail, .share-result) { padding-bottom: 16px; }
   .share-step { display: block; min-height: 0; padding-bottom: 14px; }
   .share-summary { display: none; }
   .share-stepper { margin: 10px 0 14px; }
@@ -343,6 +336,9 @@
   .share-review { grid-template-columns: minmax(0, 1fr); gap: 12px; }
   .share-review .facts { grid-template-columns: minmax(95px, max-content) minmax(0, 1fr); gap: 5px 8px; }
   .share-footer { position: static; padding-bottom: max(14px, env(safe-area-inset-bottom)); }
+}
+@media (max-height: 560px) {
+  .share-footer { position: static; }
 }
 @media (max-width: 480px) {
   .share-versions, .share-methods, .share-fields { grid-template-columns: minmax(0, 1fr); }

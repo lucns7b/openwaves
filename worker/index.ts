@@ -13,7 +13,12 @@ app.use('*',async (c,next)=>{
   c.header('X-Frame-Options','DENY')
   c.header('Permissions-Policy','camera=(), microphone=(), geolocation=()')
   c.header('Cross-Origin-Resource-Policy','same-origin')
-  c.header('Cache-Control','private, no-store, max-age=0')
+  const bundle = /^\/assets\/[^/]+-[\w-]{8,}\.(js|css)$/.exec(c.req.path)
+  const type = c.res.headers.get('Content-Type') ?? ''
+  const immutable = bundle && c.res.status === 200 &&
+    (bundle[1] === 'css' ? type.startsWith('text/css') : /^(application|text)\/javascript\b/.test(type))
+  if (bundle && c.res.status === 304) c.res.headers.delete('Cache-Control')
+  else c.header('Cache-Control',immutable ? 'public, max-age=31536000, immutable' : 'private, no-store, max-age=0')
   c.header('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' blob:; connect-src 'self'; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
 })
 app.route('/api/admin',admin)

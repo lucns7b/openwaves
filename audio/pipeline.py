@@ -18,22 +18,28 @@ from typing import Protocol
 
 
 FORMATS = "wav,flac,mp3,ogg,aiff,mov,m4a,aac,matroska,webm"
-INPUT_OPTIONS = ["-protocol_whitelist", "file", "-format_whitelist", FORMATS]
+INPUT_OPTIONS = ["-protocol_whitelist", "fd", "-format_whitelist", FORMATS, "-i", "fd:"]
 FFMPEG = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-xerror"]
 MAX_SECONDS = 1800
 MAX_BYTES = 512 * 1024 * 1024
 
 
-def run(command, *, cwd=None, timeout=900):
+def run(command, *, cwd=None, timeout=900, stdin=subprocess.DEVNULL):
     try:
         result = subprocess.run(command, cwd=cwd, capture_output=True, timeout=timeout,
-                                stdin=subprocess.DEVNULL, check=False)
+                                stdin=stdin, check=False)
     except (FileNotFoundError, subprocess.TimeoutExpired) as exc:
         raise RuntimeError(f"{command[0]} indisponível ou tempo de processamento excedido.") from exc
     if result.returncode:
         # Decoder diagnostics may contain paths, embedded titles or metadata.
         raise RuntimeError(f"{command[0]} falhou (código {result.returncode}).")
     return result.stdout
+
+
+def read_audio(command, source, output, *, timeout=900):
+    # A regular stdin descriptor supports seeking without giving the demuxer a file URL.
+    with Path(source).open("rb") as stream:
+        return run([*command, *INPUT_OPTIONS, *output], stdin=stream, timeout=timeout)
 
 
 def checksum(source):
@@ -46,8 +52,8 @@ def probe(source):
     if not path.is_file() or not 0 < path.stat().st_size <= MAX_BYTES:
         raise ValueError("O arquivo deve ser regular, ter conteúdo e ocupar até 512 MiB.")
     fields = "format=duration:stream=channels,sample_rate,duration"
-    raw = run(["ffprobe", "-v", "error", *INPUT_OPTIONS, "-select_streams", "a:0",
-               "-show_entries", fields, "-of", "json", "-i", str(path)], timeout=30)
+    raw = read_audio(["ffprobe", "-v", "error"], path,
+                     ["-select_streams", "a:0", "-show_entries", fields, "-of", "json"], timeout=30)
     try:
         info = json.loads(raw)
         stream = info["streams"][0]
@@ -60,12 +66,12 @@ def probe(source):
     return {"duration": duration, "sampleRate": rate, "channels": channels}
 
 
-def inspect_audio(source):
+def inspect_audio(source, *, sha256=None):
     meta = probe(source)
     path = Path(source).resolve()
     # Downsample only the visualization. Stereo copies retain both channels.
-    raw = run([*FFMPEG, *INPUT_OPTIONS, "-i", str(path), "-map", "0:a:0",
-               "-t", str(MAX_SECONDS + 1), "-ac", "1", "-ar", "3000", "-f", "s16le", "-"])
+    raw = read_audio(FFMPEG, path, ["-map", "0:a:0", "-t", str(MAX_SECONDS + 1),
+                                   "-ac", "1", "-ar", "3000", "-f", "s16le", "-"])
     samples = array("h")
     samples.frombytes(raw)
     if sys.byteorder != "little":
@@ -73,11 +79,12 @@ def inspect_audio(source):
     if not 0 < len(samples) <= MAX_SECONDS * 3000:
         raise ValueError("A duração decodificada está fora do limite.")
     count = min(512, len(samples))
+    view = memoryview(samples)
     peaks = []
     for i in range(count):
-        block = samples[i * len(samples) // count:(i + 1) * len(samples) // count]
+        block = view[i * len(samples) // count:(i + 1) * len(samples) // count]
         peaks.append(round(max(abs(value) for value in block) / 32768, 4))
-    return {**meta, "peaks": peaks, "sha256": checksum(path)}
+    return {**meta, "peaks": peaks, "sha256": sha256 if sha256 is not None else checksum(path)}
 
 
 def private_keys(key_dir):
@@ -145,9 +152,12 @@ ENGINE: Watermarker = Audiowmark()
 
 
 def decode(source, output, *, trusted_hls=False):
-    options = ["-protocol_whitelist", "file", "-f", "hls"] if trusted_hls else INPUT_OPTIONS
-    run([*FFMPEG, *options, "-i", str(source), "-map", "0:a:0", "-map_metadata", "-1",
-         "-t", str(MAX_SECONDS + 1), "-ar", "48000", "-c:a", "pcm_s24le", str(output)])
+    arguments = ["-map", "0:a:0", "-map_metadata", "-1", "-t", str(MAX_SECONDS + 1),
+                 "-ar", "48000", "-c:a", "pcm_s24le", str(output)]
+    if trusted_hls:
+        run([*FFMPEG, "-protocol_whitelist", "file", "-f", "hls", "-i", str(source), *arguments])
+    else:
+        read_audio(FFMPEG, source, arguments)
 
 
 def detect(source, key_dir, speed=False):
@@ -185,14 +195,17 @@ def render(source, output_dir, key_dir, version_id, share_id, *, engine: Waterma
         public.mkdir()
         decode(source, stage / "input.wav")
         engine.embed(stage / "input.wav", stage / "marked.wav", key, payload, 10)
+        (stage / "input.wav").unlink(missing_ok=True)
         run([*FFMPEG, "-i", str(stage / "marked.wav"), "-map", "0:a:0", "-map_metadata", "-1",
              "-c:a", "aac", "-profile:a", "aac_low", "-b:a", "192k", "-f", "hls",
              "-hls_time", "6", "-hls_playlist_type", "vod", "-hls_list_size", "0",
              "-hls_segment_filename", "seg%05d.ts", "index.m3u8"], cwd=public)
+        (stage / "marked.wav").unlink()
         decode(public / "index.m3u8", stage / "verify.wav", trusted_hls=True)
         result = engine.read(stage / "verify.wav", key, False)
         if payload not in result["candidates"]:
             raise RuntimeError("A marca esperada não foi recuperada do HLS. Publicação bloqueada.")
+        (stage / "verify.wav").unlink()
         segments = sorted(p.name for p in public.glob("seg*.ts"))
         if not segments:
             raise RuntimeError("HLS não contém segmentos.")

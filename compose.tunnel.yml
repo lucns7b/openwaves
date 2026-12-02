@@ -1,0 +1,15 @@
+services:
+  worker:
+    env_file:
+      - path: ${OPENWAVES_TUNNEL_ENV_FILE:-${HOME}/.config/openwaves/tunnel.env}
+        required: false
+    environment:
+      OPENWAVES_PUBLIC_ORIGIN: https://play.sunse7.com.br
+    ports: !override
+      - "127.0.0.1:18887:8787"
+  studio:
+    environment:
+      OPENWAVES_PORT: "18865"
+      OPENWAVES_LISTENER_URL: https://play.sunse7.com.br
+    ports: !override
+      - "127.0.0.1:18865:18865"

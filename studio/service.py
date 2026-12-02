@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 import datetime as dt
 import hashlib
 import json
@@ -5,6 +6,7 @@ from pathlib import Path
 import re
 import shutil
 import threading
+import time
 
 from .cloud import Cloud, Offline
 from .store import Invalid, Store, now, uid
@@ -56,22 +58,46 @@ class Studio:
         self.cloud = cloud or Cloud()
         self.media = media or Media()
         self.lock = threading.RLock()
+        self.publishing = None
+        self.history_lock = threading.Lock()
+        self.next_history_prune = time.monotonic() + 3600
 
-    def state(self):
-        s = self.store
-        return {
-            "settings": {r["key"]:r["value"] for r in s.rows("SELECT * FROM settings")},
-            "demos": s.rows("SELECT * FROM demos ORDER BY created DESC, rowid DESC"),
-            "versions": s.rows("SELECT id,demo_id,label,created,duration,sha256 FROM versions ORDER BY created DESC, rowid DESC"),
-            "playlists": s.rows("SELECT * FROM playlists ORDER BY title"),
-            "playlistItems": s.rows("SELECT * FROM playlist_items ORDER BY position"),
-            "recipients": s.rows("SELECT * FROM recipients ORDER BY name"),
-            "shares": s.rows("SELECT * FROM shares ORDER BY created DESC, rowid DESC"),
-            "shareTracks": s.rows("SELECT share_id,version_id,position FROM share_tracks ORDER BY share_id,position"),
-            "history": s.rows("SELECT * FROM history ORDER BY id DESC LIMIT 200"),
-        }
+    def state(self, include_checksums=True, sections=None):
+        if (sections is None or "history" in sections) and time.monotonic() >= self.next_history_prune and self.history_lock.acquire(blocking=False):
+            try:
+                if time.monotonic() >= self.next_history_prune:
+                    with self.store.connect() as db:
+                        self.store.prune_history(db)
+                    self.next_history_prune = time.monotonic() + 3600
+            finally:
+                self.history_lock.release()
+        with self.store.connect() as db:
+            db.execute("BEGIN")
 
-    def import_audio(self, source, data):
+            def rows(sql):
+                return [dict(row) for row in db.execute(sql)]
+
+            version_columns = "id,demo_id,label,created,duration" + (",sha256" if include_checksums else "")
+            queries = {
+                "settings": "SELECT * FROM settings",
+                "demos": """SELECT d.*, p.version_id AS primary_version_id FROM demos d
+                    LEFT JOIN demo_primary_versions p ON p.demo_id=d.id ORDER BY d.created DESC, d.rowid DESC""",
+                "versions": f"SELECT {version_columns} FROM versions ORDER BY created DESC, rowid DESC",
+                "playlists": "SELECT * FROM playlists ORDER BY title",
+                "playlistItems": "SELECT * FROM playlist_items ORDER BY position",
+                "recipients": "SELECT * FROM recipients ORDER BY name",
+                "shares": "SELECT * FROM shares ORDER BY created DESC, rowid DESC",
+                "shareTracks": "SELECT share_id,version_id,position FROM share_tracks ORDER BY share_id,position",
+                "history": "SELECT * FROM history ORDER BY id DESC LIMIT 200",
+            }
+            if sections is not None and not sections <= queries.keys():
+                raise Invalid("Seção desconhecida do estúdio.")
+            result = {name: rows(sql) for name,sql in queries.items() if sections is None or name in sections}
+            if "settings" in result:
+                result["settings"] = {row["key"]:row["value"] for row in result["settings"]}
+            return result
+
+    def import_audio(self, source, data, checksum=None):
         label = field(data, "label", 80)
         demo = data.get("demo_id") or None
         if demo:
@@ -79,7 +105,7 @@ class Studio:
         else:
             title = field(data, "title")
             description = field(data, "description", 1500, True)
-        info = self.media.inspect_audio(source)
+        info = self.media.inspect_audio(source, sha256=checksum) if checksum else self.media.inspect_audio(source)
         version = uid()
         dest = self.store.home / "originals" / (version + source.suffix)
         with self.lock:
@@ -101,26 +127,102 @@ class Studio:
 
     def demo_action(self, data):
         ident = field(data, "id")
-        demo = self.store.one("SELECT * FROM demos WHERE id=?", (ident,))
-        with self.lock, self.store.connect() as db:
+        with self.lock:
             if data.get("action") == "delete":
-                if db.execute("""SELECT 1 FROM share_tracks t JOIN versions v ON t.version_id=v.id
-                               WHERE v.demo_id=?""",(ident,)).fetchone():
-                    raise Invalid("Esta demo tem compartilhamentos vinculados. Use Arquivar para preservar o rastreamento.")
-                paths = [self.store.home / "originals" / (r["id"] + r["suffix"]) for r in db.execute(
-                    "SELECT id,suffix FROM versions WHERE demo_id=?", (ident,))]
-                db.execute("DELETE FROM demos WHERE id=?", (ident,))
-                self.store.log(db, "Demo excluída", ident)
+                self.delete_audio("demos", ident)
+                return {}
+            if data.get("action") == "archive":
+                demo = self.store.one("SELECT * FROM demos WHERE id=?", (ident,))
+                with self.store.connect() as db:
+                    db.execute("UPDATE demos SET archived=? WHERE id=?", (int(not demo["archived"]),ident))
+                    self.store.log(db, "Demo restaurada" if demo["archived"] else "Demo arquivada", ident)
+                return {}
+            raise Invalid("Ação desconhecida.")
+
+    def set_primary_version(self, data):
+        demo_id, version_id = field(data, "demo"), field(data, "version")
+        with self.lock, self.store.connect() as db:
+            if not db.execute("SELECT 1 FROM versions WHERE demo_id=? AND id=?", (demo_id, version_id)).fetchone():
+                raise Invalid("Escolha uma versão desta faixa.")
+            db.execute("""INSERT INTO demo_primary_versions(demo_id,version_id) VALUES(?,?)
+                ON CONFLICT(demo_id) DO UPDATE SET version_id=excluded.version_id""", (demo_id, version_id))
+        return {"id": version_id}
+
+    def delete_audio(self, kind, ident):
+        column = "demo_id" if kind == "demos" else "id"
+        with self.store.connect() as db:
+            versions = db.execute(f"SELECT id,demo_id,suffix FROM versions WHERE {column}=?", (ident,)).fetchall()
+            if db.execute(f"""SELECT 1 FROM share_tracks t JOIN versions v ON t.version_id=v.id
+                              WHERE v.{column}=?""", (ident,)).fetchone():
+                raise Invalid("Exclua os convites vinculados antes de apagar o áudio.")
+            if kind == "versions" and versions and db.execute(
+                "SELECT COUNT(*) FROM versions WHERE demo_id=?", (versions[0]["demo_id"],)
+            ).fetchone()[0] == 1:
+                raise Invalid("Esta é a única versão. Para removê-la, exclua a faixa.")
+            paths = []
+            for version in versions:
+                paths.extend((self.store.home / "originals" / (version["id"] + version["suffix"]),
+                              self.store.home / "previews" / (version["id"] + ".mp3")))
+            with self.store.stage_audio_deletion(paths):
+                db.execute(f"DELETE FROM {kind} WHERE id=?", (ident,))
                 db.commit()
-                for path in paths:
-                    path.unlink(missing_ok=True)
-                    (self.store.home / "previews" / (path.stem + ".mp3")).unlink(missing_ok=True)
-            elif data.get("action") == "archive":
-                db.execute("UPDATE demos SET archived=? WHERE id=?", (int(not demo["archived"]),ident))
-                self.store.log(db, "Demo restaurada" if demo["archived"] else "Demo arquivada", ident)
-            else:
-                raise Invalid("Ação desconhecida.")
-        return {}
+
+    def delete_invite(self, ident):
+        self.check_not_publishing(ident)
+        with self.store.connect() as db:
+            if not db.execute("UPDATE shares SET status='deleting' WHERE id=?", (ident,)).rowcount:
+                return
+        for _ in range(128):
+            if self.cloud.call("DELETE", "shares/" + ident).get("deleted") is True:
+                break
+        else:
+            raise Offline("A exclusão está incompleta. Tente novamente para continuar.")
+        package = self.store.home / "packages" / ident
+        if package.exists():
+            shutil.rmtree(package)
+        with self.store.connect() as db:
+            db.execute("DELETE FROM share_tracks WHERE share_id=?", (ident,))
+            db.execute("DELETE FROM shares WHERE id=?", (ident,))
+
+    def delete(self, data):
+        kind = field(data, "kind")
+        if kind in {"history", "events"}:
+            raw = data.get("ids")
+            if not isinstance(raw, list) or not 1 <= len(raw) <= 200:
+                raise Invalid("Selecione de 1 a 200 registros.")
+            ids = list(dict.fromkeys(count({"id": i}, "id", 1, 99999999) for i in raw))
+            with self.lock:
+                if kind == "history":
+                    with self.store.connect() as db:
+                        db.executemany("DELETE FROM history WHERE id=?", ((i,) for i in ids))
+                else:
+                    share = self._share(field(data, "shareId"))
+                    self.cloud.call("DELETE", "shares/" + share["id"] + "/events", {"ids": ids})
+            return {"deleted": [str(i) for i in ids], "failed": {}}
+        if kind not in {"demos", "versions", "shares", "playlists", "recipients"}:
+            raise Invalid("Tipo de registro inválido.")
+        ids = choices(data, "ids")
+        deleted, failed = [], {}
+        for ident in ids:
+            try:
+                with self.lock:
+                    if kind == "shares":
+                        self.delete_invite(ident)
+                    elif kind in {"demos", "versions"}:
+                        self.delete_audio(kind, ident)
+                    else:
+                        with self.store.connect() as db:
+                            if kind == "recipients" and db.execute(
+                                "SELECT 1 FROM shares WHERE recipient_id=?", (ident,)
+                            ).fetchone():
+                                raise Invalid("Exclua os convites vinculados antes de apagar o destinatário.")
+                            db.execute(f"DELETE FROM {kind} WHERE id=?", (ident,))
+                deleted.append(ident)
+            except (Invalid, Offline) as error:
+                failed[ident] = str(error)
+            except OSError:
+                failed[ident] = "Não foi possível remover um arquivo local. Tente novamente."
+        return {"deleted": deleted, "failed": failed}
 
     def recipient(self, data):
         name, email, ident = field(data,"name"), email_address(data), uid()
@@ -128,6 +230,21 @@ class Studio:
             db.execute("INSERT INTO recipients(id,name,email) VALUES(?,?,?)", (ident,name,email))
             self.store.log(db, "Destinatário adicionado", ident)
         return {"id": ident}
+
+    def add_recipient_email(self, data):
+        ident, email = field(data,"id"), email_address(data)
+        if not email:
+            raise Invalid("Informe um e-mail válido.")
+        with self.lock, self.store.connect() as db:
+            recipient = db.execute("SELECT email FROM recipients WHERE id=?", (ident,)).fetchone()
+            if not recipient:
+                raise Invalid("Destinatário não encontrado.")
+            if recipient["email"] and recipient["email"] != email:
+                raise Invalid("Este destinatário já tem outro e-mail. Atualize a página e confira o cadastro.")
+            if not recipient["email"]:
+                db.execute("UPDATE recipients SET email=? WHERE id=?", (email,ident))
+                self.store.log(db, "E-mail do destinatário adicionado", ident)
+        return {"id": ident, "email": email}
 
     def playlist(self, data):
         title, items = field(data,"title"), choices(data,"items")
@@ -176,8 +293,10 @@ class Studio:
         for playlist in choices(data, "playlists", True):
             self.store.one("SELECT id FROM playlists WHERE id=?", (playlist,))
             versions.extend(row["id"] for row in self.store.rows("""SELECT
-                (SELECT v.id FROM versions v WHERE v.demo_id=d.id ORDER BY created DESC,rowid DESC LIMIT 1) AS id
+                COALESCE(primary_version.version_id,
+                    (SELECT v.id FROM versions v WHERE v.demo_id=d.id ORDER BY created DESC,rowid DESC LIMIT 1)) AS id
                 FROM playlist_items p JOIN demos d ON d.id=p.demo_id
+                LEFT JOIN demo_primary_versions primary_version ON primary_version.demo_id=d.id
                 WHERE p.playlist_id=? AND d.archived=0 ORDER BY position""",(playlist,)))
         versions = list(dict.fromkeys(versions))
         if not 1 <= len(versions) <= 20:
@@ -209,6 +328,7 @@ class Studio:
         brand, retention = field(data,"brand",80), count(data,"retention",1,365)
         with self.lock, self.store.connect() as db:
             db.executemany("UPDATE settings SET value=? WHERE key=?", [(brand,"brand"),(str(retention),"retention")])
+            self.store.prune_history(db)
             self.store.log(db, "Configurações atualizadas")
         return {}
 
@@ -228,64 +348,97 @@ class Studio:
                 raise Invalid("Informe o código de acesso, de 6 a 64 caracteres, sem espaços nas extremidades.")
             tracks = self.store.rows("""SELECT v.*,d.title,d.description FROM versions v JOIN demos d ON d.id=v.demo_id
                         JOIN share_tracks t ON t.version_id=v.id WHERE t.share_id=? ORDER BY t.position""",(ident,))
-            root = self.store.home / "packages" / ident
-            root.mkdir(parents=True,exist_ok=True,mode=0o700)
-            key_dir = self.store.home / "keys"
-            self.media.initialize_keys(key_dir)
-            metadata = []
-            files = []
-            for track in tracks:
-                dest = root / track["id"]
-                receipt = root / (track["id"] + ".json")
-                if receipt.exists() and dest.is_dir():
-                    media = json.loads(receipt.read_text(encoding="utf8"))
-                else:
-                    if dest.exists():
-                        shutil.rmtree(dest)
-                    audio = self.store.home / "originals" / (track["id"] + track["suffix"])
-                    with audio.open("rb") as original:
-                        if hashlib.file_digest(original, "sha256").hexdigest() != track["sha256"]:
-                            raise Invalid("O original diverge do SHA-256 da importação. Restaure uma cópia íntegra.")
-                    media = self.media.render(audio,dest,key_dir,track["id"],ident)
-                    temporary = receipt.with_suffix(".tmp")
-                    temporary.write_text(json.dumps(media), encoding="utf8")
-                    temporary.replace(receipt)
-                segments = media["segments"]
-                if (media["manifest"] != "index.m3u8" or not segments or
-                        segments != [f"seg{i:05d}.ts" for i in range(len(segments))] or
-                        not re.fullmatch("[0-9a-f]{32}",media["payload"])):
-                    raise Invalid("O pacote de áudio não corresponde ao formato de distribuição.")
-                metadata.append(dict(id=track["id"],title=track["title"],description=track["description"],
-                    version=track["label"],duration=media["duration"],peaks=json.loads(track["peaks"]),
-                    watermark=media["payload"],segments=len(segments)))
-                names = [*segments, media["manifest"]]
-                hashes = media.get("hashes", {})
-                if set(hashes) != set(names):
-                    raise Invalid("O pacote local precisa de comprovantes de integridade. Revogue este rascunho e crie outro.")
-                files.extend((track["id"], dest / name, hashes[name]) for name in names)
-            with self.store.connect() as db:
-                db.executemany("UPDATE share_tracks SET watermark=? WHERE version_id=? AND share_id=?",
-                               [(t["watermark"],t["id"],ident) for t in metadata])
-            request = dict(id=ident,token=self.store.token(ident),recipient=share["recipient"],mode=share["mode"],
-                expiresAt=share["expires_at"],maxPlays=share["max_plays"],maxSessions=share["max_sessions"],
-                sessionMinutes=share["session_minutes"],allowSeek=bool(share["allow_seek"]),tracks=metadata)
-            if share["mode"] in {"email", "google"}:
-                request["email"] = share["email"]
-            if share["mode"] == "code":
-                request["code"] = code
-            self.cloud.call("POST","shares",request)
-            for track_id,path,expected_hash in files:
+            if self.publishing:
+                raise Invalid("Já há um compartilhamento sendo publicado. Aguarde.")
+            self.publishing = ident
+        try:
+            return self.publish_package(data, share, tracks, code)
+        finally:
+            with self.lock:
+                self.publishing = None
+
+    def check_not_publishing(self, ident):
+        if self.publishing == ident:
+            raise Invalid("Aguarde a publicação deste compartilhamento terminar.")
+
+    def publish_package(self, data, share, tracks, code):
+        ident = share["id"]
+        root = self.store.home / "packages" / ident
+        root.mkdir(parents=True,exist_ok=True,mode=0o700)
+        key_dir = self.store.home / "keys"
+        self.media.initialize_keys(key_dir)
+        metadata = []
+        files = []
+        for track in tracks:
+            dest = root / track["id"]
+            receipt = root / (track["id"] + ".json")
+            if receipt.exists() and dest.is_dir():
+                media = json.loads(receipt.read_text(encoding="utf8"))
+            else:
+                if dest.exists():
+                    shutil.rmtree(dest)
+                audio = self.store.home / "originals" / (track["id"] + track["suffix"])
+                with audio.open("rb") as original:
+                    if hashlib.file_digest(original, "sha256").hexdigest() != track["sha256"]:
+                        raise Invalid("O original diverge do SHA-256 da importação. Restaure uma cópia íntegra.")
+                media = self.media.render(audio,dest,key_dir,track["id"],ident)
+                temporary = receipt.with_suffix(".tmp")
+                temporary.write_text(json.dumps(media), encoding="utf8")
+                temporary.replace(receipt)
+            segments = media["segments"]
+            if (media["manifest"] != "index.m3u8" or not segments or
+                    segments != [f"seg{i:05d}.ts" for i in range(len(segments))] or
+                    not re.fullmatch("[0-9a-f]{32}",media["payload"])):
+                raise Invalid("O pacote de áudio não corresponde ao formato de distribuição.")
+            metadata.append(dict(id=track["id"],title=track["title"],description=track["description"],
+                version=track["label"],duration=media["duration"],peaks=json.loads(track["peaks"]),
+                watermark=media["payload"],segments=len(segments)))
+            names = [*segments, media["manifest"]]
+            hashes = media.get("hashes", {})
+            if set(hashes) != set(names):
+                raise Invalid("O pacote local precisa de comprovantes de integridade. Revogue este rascunho e crie outro.")
+            files.extend((track["id"], dest / name, hashes[name]) for name in names)
+        with self.store.connect() as db:
+            db.executemany("UPDATE share_tracks SET watermark=? WHERE version_id=? AND share_id=?",
+                           [(t["watermark"],t["id"],ident) for t in metadata])
+        request = dict(id=ident,token=self.store.token(ident),recipient=share["recipient"],mode=share["mode"],
+            expiresAt=share["expires_at"],maxPlays=share["max_plays"],maxSessions=share["max_sessions"],
+            sessionMinutes=share["session_minutes"],allowSeek=bool(share["allow_seek"]),tracks=metadata)
+        if share["mode"] in {"email", "google"}:
+            request["email"] = share["email"]
+        if share["mode"] == "code":
+            request["code"] = code
+        with (self.cloud.pipeline() if isinstance(self.cloud, Cloud) else nullcontext(self.cloud.call)) as call:
+            self.upload_package(call, ident, request, files)
+        with self.store.connect() as db:
+            db.execute("UPDATE shares SET status='active' WHERE id=?", (ident,))
+            self.store.log(db, "Compartilhamento publicado", ident)
+        shutil.rmtree(root, ignore_errors=True)
+        return self.link(data)
+
+    def upload_package(self, call, ident, request, files):
+        call("POST","shares",request)
+        for start in range(0,len(files),200):
+            batch = files[start:start+200]
+            try:
+                inventory = call("POST",f"shares/{ident}/ready",
+                    {"objects": [(track,path.name,sha) for track,path,sha in batch]}).get("ready")
+            except Offline as error:
+                if error.status != 404:
+                    raise
+                inventory = []
+            if not isinstance(inventory,list) or any(type(index) is not int or not 0 <= index < len(batch) for index in inventory):
+                raise Offline("A distribuição retornou um inventário de áudio inválido.")
+            ready = set(inventory)
+            for index,(track_id,path,expected_hash) in enumerate(batch):
+                if index in ready:
+                    continue
                 with path.open("rb") as stream:
                     if hashlib.file_digest(stream, "sha256").hexdigest() != expected_hash:
                         raise Invalid("O pacote mudou após a validação da marca. Revogue este rascunho e crie outro.")
                     stream.seek(0)
-                    self.cloud.call("PUT",f"shares/{ident}/tracks/{track_id}/objects/{path.name}",file=stream)
-            self.cloud.call("POST",f"shares/{ident}/publish",{})
-            with self.store.connect() as db:
-                db.execute("UPDATE shares SET status='active' WHERE id=?", (ident,))
-                self.store.log(db, "Compartilhamento publicado", ident)
-            shutil.rmtree(root, ignore_errors=True)
-            return self.link(data)
+                    call("PUT",f"shares/{ident}/tracks/{track_id}/objects/{path.name}",file=stream)
+        call("POST",f"shares/{ident}/publish",{})
 
     def link(self, data):
         share = self._share(field(data,"id"))
@@ -296,6 +449,9 @@ class Studio:
     def revoke(self, data):
         with self.lock, self.store.connect() as db:
             share = self._share(field(data,"id"))
+            self.check_not_publishing(share["id"])
+            if share["status"] == "deleting":
+                raise Invalid("A exclusão deste convite está pendente. Use Excluir para continuar.")
             if share["status"] == "revoked":
                 return {}
             try:
@@ -319,11 +475,11 @@ class Studio:
     def investigate(self, source, speed):
         report = self.media.detect(source,self.store.home / "keys",speed=speed)
         candidates = list(dict.fromkeys(report["candidates"]))
-        matches = []
-        for candidate in candidates:
-            matches.extend(self.store.rows("""SELECT s.id AS share_id,s.recipient,s.mode,s.created,v.label,
+        matches = self.store.rows("""SELECT s.id AS share_id,s.recipient,s.mode,s.created,v.label,
                 d.title,t.watermark FROM share_tracks t JOIN shares s ON s.id=t.share_id
-                JOIN versions v ON v.id=t.version_id JOIN demos d ON d.id=v.demo_id WHERE t.watermark=?""",(candidate,)))
+                JOIN versions v ON v.id=t.version_id JOIN demos d ON d.id=v.demo_id
+                JOIN json_each(?) candidate ON t.watermark=candidate.value ORDER BY candidate.key""",
+                (json.dumps(candidates),)) if candidates else []
         status = "match" if len(matches) == 1 and report["status"] == "candidates" else (
             "no_mark" if not candidates and report["status"] == "no_mark" else "inconclusive")
         for match in matches:

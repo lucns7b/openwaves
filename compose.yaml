@@ -2,6 +2,8 @@ name: openwaves
 services:
   worker:
     build: .
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     restart: unless-stopped
     ports:
       - "127.0.0.1:8787:8787"
@@ -19,6 +21,8 @@ services:
       context: .
       dockerfile: audio/Dockerfile
       target: studio
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     command: ["python3","-m","studio"]
     restart: unless-stopped
     depends_on:

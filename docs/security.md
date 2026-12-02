@@ -27,6 +27,8 @@ O limite de armazenamento protege as reservas de novos objetos do aplicativo. Co
 
 Os envios de OTP compartilham um orçamento diário em UTC de 80 solicitações, além dos limites por convite. Configure `DAILY_EMAIL_LIMIT` como inteiro positivo para ajustar o teto. Tentativas de envio reservam cota antes de chamar o provedor.
 
+A distribuição reserva 10% da cota mensal de operações para a API administrativa. Cada convite pode usar até um quarto da parcela disponível para transmissão. A contagem de manifestos e segmentos compartilhados usa o mês UTC e é feita em uma transação com a cota global.
+
 Use um bucket sem domínio público e sem acesso r2.dev. Configure HTTPS no domínio do ouvinte. Gere segredos dedicados e desative a caixa simulada em produção. Preserve o host do estúdio no loopback e use exclusão de objetos após revogação quando precisar recuperar espaço. Preserve a base local e seus registros forenses de acordo com o período desejado. A retenção de eventos do Worker é configurada separadamente da retenção do estúdio. Consulte o [guia de backup](backup.md) para recuperar chaves e dados.
 
 ## Evidência local

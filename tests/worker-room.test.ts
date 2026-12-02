@@ -5,6 +5,7 @@ import { readFile } from 'node:fs/promises'
 import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from 'node:crypto'
 
 const origin = 'http://localhost'
+const publicOrigin = 'https://play.example.test'
 const adminSecret = randomBytes(32).toString('hex')
 const track = randomUUID()
 const manifest = '#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:6\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXTINF:6.0,\nseg00000.ts\n#EXTINF:6.0,\nseg00001.ts\n#EXT-X-ENDLIST\n'
@@ -24,7 +25,7 @@ let mf: Miniflare
 let db: Awaited<ReturnType<Miniflare['getD1Database']>>
 beforeAll(async()=>{
   const compiled = await build({entryPoints:['worker/index.ts'],bundle:true,format:'esm',target:'es2022',write:false})
-  const vars = {ADMIN_TOKEN:adminSecret,AUTH_SECRET:randomBytes(32).toString('hex'),DEV_MAIL:'1',...limits,
+  const vars = {ADMIN_TOKEN:adminSecret,AUTH_SECRET:randomBytes(32).toString('hex'),DEV_MAIL:'1',PUBLIC_ORIGIN:publicOrigin,...limits,
     GOOGLE_CLIENT_ID:googleClient,GOOGLE_CLIENT_SECRET:'synthetic-test-secret',GOOGLE_REDIRECT_URI:googleRedirect}
   mf = new Miniflare({cf:false,logRequests:false,telemetry:{enabled:false},workers:[{config:{
     name:'openwaves-test',compatibilityDate:'2026-11-27',
@@ -62,6 +63,8 @@ beforeAll(async()=>{
   ])
   const upgrade = (await readFile('migrations/0002_google_oidc.sql','utf8')).trim()
   await db.batch(upgrade.split(/;(?:\r?\n)+(?=ALTER |CREATE |DROP |INSERT )/).map(statement=>db.prepare(statement)))
+  const streamLimits = (await readFile('migrations/0005_stream_operation_limits.sql','utf8')).trim()
+  await db.batch(streamLimits.split(/;\s*(?=CREATE )/).map(statement=>db.prepare(statement)))
 })
 afterAll(async()=>{ await mf?.dispose() })
 const adminPath = '/api/admin/shares'
@@ -83,6 +86,21 @@ function spec(extra:Record<string,unknown>={}) {
 type Room = ReturnType<typeof spec>
 const path = (room:Room) => '/api/rooms/'+room.id
 const objectPath = (room:Room,name:string) => adminPath+'/'+room.id+'/tracks/'+track+'/objects/'+name
+it('reports only ready objects with the registered digest when resuming a publication', async () => {
+  const room = spec()
+  await checked(await admin(adminPath,'POST',room),201)
+  await checked(await admin(objectPath(room,'seg00000.ts'),'PUT',segment),201)
+  const digest = createHash('sha256').update(segment).digest('hex')
+  const inventory = adminPath+'/'+room.id+'/ready'
+  const payload = {objects:[
+    [track,'seg00000.ts','0'.repeat(64)],
+    [track,'seg00001.ts',digest],
+    [track,'seg00000.ts',digest],
+  ]}
+  await checked(await http(inventory,'POST',payload),401)
+  expect(await checked(await admin(inventory,'POST',payload))).toEqual({ready:[2]})
+  await checked(await admin(adminPath+'/'+room.id,'DELETE'))
+})
 async function publish(extra:Record<string,unknown>={}) {
   const room = spec(extra)
   await checked(await admin(adminPath,'POST',room),201)
@@ -92,6 +110,24 @@ async function publish(extra:Record<string,unknown>={}) {
   await checked(await admin(adminPath+'/'+room.id+'/publish','POST',{}))
   return room
 }
+it('preserva a origem HTTPS do túnel e mantém a API administrativa local', async () => {
+  const room = await publish()
+  const url = 'http://play.example.test'+path(room)+'/inspect'
+  const request = (Origin:string) => mf.dispatchFetch(url,{
+    method:'POST', headers:{Origin,'Content-Type':'application/json'},
+    body:JSON.stringify({token:room.token}),
+  })
+  try {
+    await checked(await request(publicOrigin))
+    expect((await request('http://play.example.test')).status).toBe(403)
+    const response = await mf.dispatchFetch('http://play.example.test/api/admin/usage',{
+      headers:{Authorization:'Bearer '+adminSecret},
+    })
+    expect(response.status).toBe(404)
+  } finally {
+    await checked(await admin(adminPath+'/'+room.id,'DELETE'))
+  }
+})
 const requestSession = (r:Room,code?:string) => http(path(r)+'/unlock','POST',{token:r.token,code})
 async function unlock(r:Room,code?:string) {
   const resp = await requestSession(r,code)
@@ -385,6 +421,31 @@ describe('publicação e autorizações no D1/R2 local',()=>{
     const get = (name:string)=>http(manifest.replace('index.m3u8',name),'GET',undefined,{Cookie})
     expect((await get('seg00001.ts')).status).toBe(403)
     for (const name of ['seg00000.ts','seg00000.ts','seg00001.ts']) expect((await get(name)).status).toBe(200)
+  })
+  it('isola a cota de transmissão por convite e preserva a reserva de publicação',async()=>{
+    const a = await publish(), b = await publish()
+    const cookieA = await unlock(a), cookieB = await unlock(b)
+    const {manifest:manifestA} = await checked(await play(a,cookieA))
+    const {manifest:manifestB} = await checked(await play(b,cookieB))
+    const budget = await checked(await admin('/api/admin/usage'))
+    const ceiling = budget.operationLimit-Math.ceil(budget.operationLimit/10)
+    await db.prepare('INSERT INTO stream_operations VALUES(?,?,?)')
+      .bind(a.id,budget.month,Math.ceil(ceiling/4)-1).run()
+    const before = await checked(await admin('/api/admin/usage'))
+    const stream = (manifest:string,Cookie:string) => http(manifest,'GET',undefined,{Cookie})
+    try {
+      expect((await Promise.all([stream(manifestA,cookieA),stream(manifestA,cookieA)]))
+        .map(response=>response.status).sort()).toEqual([200,429])
+      expect((await stream(manifestB,cookieB)).status).toBe(200)
+      expect((await checked(await admin('/api/admin/usage'))).operations).toBe(before.operations+2)
+      await db.prepare('UPDATE operations SET count=? WHERE month=?').bind(ceiling,budget.month).run()
+      expect(await checked(await stream(manifestB,cookieB),429)).toEqual({error:'stream_budget_reached'})
+      const draft = spec()
+      await checked(await admin(adminPath,'POST',draft),201)
+      await checked(await admin(objectPath(draft,'seg00000.ts'),'PUT',segment),201)
+    } finally {
+      await db.prepare('UPDATE operations SET count=? WHERE month=?').bind(before.operations+2,budget.month).run()
+    }
   })
   it('impede ultrapassar as reservas de bytes e o limite de operações quando há concorrência',async()=>{
     const room = spec()

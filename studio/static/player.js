@@ -1,9 +1,12 @@
+import { keyboardPosition, mountWaveform } from "./player-shared.mjs";
+
 "use strict";
 
 {
   const player = document.querySelector("#listen");
-  const media = player.querySelector("audio");
-  const toggle = player.querySelector(".expand-player");
+  let media = player.querySelector("[data-preview-active]");
+  let mediaEvents;
+  const peaksCache = new Map();
   const panel = player.querySelector("#studio-wave-panel");
   const frame = panel.querySelector(".studio-wave-frame");
   const surface = panel.querySelector("#studio-wave");
@@ -11,12 +14,12 @@
   const pointer = frame.querySelector(".studio-wave-pointer");
   const seek = frame.querySelector("#studio-wave-seek");
   const status = player.querySelector(".studio-player-status");
-  const styleNonce = document.querySelector('meta[name="wave-style-nonce"]').content;
-  let track, waveform, pending;
+  let track, waveform, scrubPointer, waitingTimer;
 
   const timestamp = seconds => Math.floor(seconds / 60) + ":" + String(Math.floor(seconds % 60)).padStart(2, "0");
 
   function tell(message) {
+    clearTimeout(waitingTimer);
     status.textContent = message;
     status.hidden = !message;
   }
@@ -30,76 +33,77 @@
   }
 
   function syncPosition() {
+    seek.disabled = !track || !Number.isFinite(media.duration);
+    seek.max = track?.duration || 1;
     seek.value = media.currentTime;
+    if (track) waveform?.setProgress(media.ended ? 1 : media.currentTime / track.duration);
     if (track) seek.setAttribute("aria-valuetext", timestamp(media.currentTime) + " de " + timestamp(track.duration));
   }
 
-  async function showWave() {
-    if (!track || panel.hidden || waveform || pending) return;
+  function fetchPeaks(id) {
+    if (peaksCache.has(id)) return peaksCache.get(id);
     const request = new AbortController();
-    pending = request;
-    try {
-      const response = await fetch("/api/waveform/" + encodeURIComponent(track.id), { signal: request.signal, cache: "no-store" });
-      if (!response.ok) throw new Error("Waveform unavailable");
-      const data = await response.json();
-      if (request.signal.aborted) return;
-      if (!data.peaks?.length || !data.duration) throw new Error("Empty peaks");
-      waveform = WaveSurfer.create({
-        container: surface,
-        media,
-        peaks: [data.peaks],
-        duration: data.duration,
-        height: 104,
-        barWidth: 2,
-        barGap: 1,
-        barMinHeight: 2,
-        barRadius: 0,
-        waveColor: "#4A4A4A",
-        progressColor: "#FFFFFF",
-        cursorColor: "#FFFFFF",
-        cursorWidth: 2,
-        interact: false,
-        normalize: true,
-        cspNonce: styleNonce,
+    const promise = fetch("/api/waveform/" + encodeURIComponent(id), { signal: request.signal, cache: "no-store" })
+      .then(response => {
+        if (!response.ok) throw new Error("Waveform unavailable");
+        return response.json();
+      }).catch(error => {
+        if (peaksCache.get(id)?.request === request) peaksCache.delete(id);
+        throw error;
       });
-      waveform.on("ready", syncPosition);
-      seek.max = data.duration;
-      seek.disabled = false;
+    peaksCache.set(id, { request, promise });
+    if (peaksCache.size > 3) {
+      const stale = [...peaksCache.keys()].find(key => key !== track?.id && key !== id);
+      if (stale) {
+        peaksCache.get(stale).request.abort();
+        peaksCache.delete(stale);
+      }
+    }
+    return peaksCache.get(id);
+  }
+
+  async function showWave() {
+    const current = track;
+    const load = fetchPeaks(current.id);
+    try {
+      const data = await load.promise;
+      if (track !== current) return;
+      if (!data.peaks?.length || !data.duration) throw new Error("Empty peaks");
+      waveform = mountWaveform(surface, data.peaks);
       syncPosition();
     } catch (error) {
-      if (error.name !== "AbortError") tell("Forma de onda indisponível no momento. Use o controle de posição.");
-    } finally {
-      if (pending === request) pending = null;
+      if (track === current && error.name !== "AbortError") tell("Forma de onda indisponível no momento. Você ainda pode buscar na faixa.");
     }
   }
 
   function discardWave() {
-    pending?.abort();
-    pending = null;
+    endScrub();
     waveform?.destroy();
     waveform = null;
     seek.disabled = true;
   }
 
-  toggle.addEventListener("click", () => {
-    panel.hidden = !panel.hidden;
-    toggle.setAttribute("aria-expanded", String(!panel.hidden));
-    toggle.textContent = panel.hidden ? "Forma de onda" : "Recolher";
-    if (panel.hidden) discardWave();
-    else showWave();
-  });
-
   player.addEventListener("studio-track", event => {
     if (event.detail?.id === track?.id) return;
     discardWave();
     track = event.detail;
+    if (track?.media !== media && track) {
+      media = track.media;
+      bindMedia();
+    }
     tell("");
     if (track) {
       renderTimeline(track.duration);
+      syncPosition();
       showWave();
-    } else if (!panel.hidden) {
-      toggle.click();
+    } else {
+      for (const load of peaksCache.values()) load.request.abort();
+      peaksCache.clear();
     }
+  });
+
+  player.addEventListener("studio-warm-track", event => {
+    void fetchPeaks(event.detail).promise.catch(() => {});
   });
 
   seek.addEventListener("input", () => {
@@ -107,51 +111,89 @@
     media.currentTime = Number(seek.value);
   });
 
+  seek.addEventListener("keydown", event => {
+    if (seek.disabled || !track) return;
+    const target = keyboardPosition(event.key, media.currentTime, track.duration);
+    if (target === undefined) return;
+    event.preventDefault();
+    media.currentTime = Math.max(0, Math.min(track.duration, target));
+    syncPosition();
+  });
+
   function fractionAt(event) {
     const box = frame.getBoundingClientRect();
     return Math.max(0, Math.min(1, (event.clientX - box.left) / box.width));
   }
 
-  function seekAt(event) {
-    if (!track || seek.disabled) return;
-    media.currentTime = fractionAt(event) * track.duration;
-    syncPosition();
+  function showPosition(fraction) {
+    pointer.style.setProperty("--point", fraction * 100 + "%");
+    pointer.dataset.edge = fraction < .08 ? "start" : fraction > .92 ? "end" : "";
+    pointer.firstElementChild.textContent = timestamp(fraction * track.duration);
+  }
+
+  function endScrub() {
+    const captured = scrubPointer;
+    scrubPointer = undefined;
+    delete frame.dataset.scrubbing;
+    if (captured !== undefined && seek.hasPointerCapture(captured)) seek.releasePointerCapture(captured);
   }
 
   seek.addEventListener("pointerdown", event => {
-    if (!event.isPrimary || event.button !== 0) return;
+    if (!event.isPrimary || event.button !== 0 || !track || seek.disabled) return;
     event.preventDefault();
     seek.focus({ preventScroll: true });
     seek.setPointerCapture(event.pointerId);
-    seekAt(event);
+    scrubPointer = event.pointerId;
+    frame.dataset.scrubbing = "";
+    showPosition(fractionAt(event));
   });
   seek.addEventListener("pointermove", event => {
-    if (seek.hasPointerCapture(event.pointerId)) seekAt(event);
+    if (scrubPointer === event.pointerId && track) showPosition(fractionAt(event));
   });
   seek.addEventListener("pointerup", event => {
-    if (seek.hasPointerCapture(event.pointerId)) seekAt(event);
+    if (scrubPointer !== event.pointerId || !track) return;
+    const fraction = fractionAt(event);
+    endScrub();
+    media.currentTime = Math.min(Math.max(0, media.duration - .05), fraction * track.duration);
+    syncPosition();
+  });
+  for (const event of ["pointercancel", "lostpointercapture"]) seek.addEventListener(event, event => {
+    if (scrubPointer === event.pointerId) endScrub();
   });
 
   frame.addEventListener("pointermove", event => {
-    if (!track || seek.disabled || event.pointerType === "touch") return;
-    const fraction = fractionAt(event);
-    pointer.style.setProperty("--point", fraction * 100 + "%");
-    pointer.firstElementChild.textContent = timestamp(fraction * track.duration);
+    if (!track || seek.disabled || scrubPointer !== undefined || event.pointerType === "touch") return;
+    showPosition(fractionAt(event));
   });
 
-  for (const event of ["timeupdate", "seeking", "loadedmetadata"]) media.addEventListener(event, syncPosition);
-  media.addEventListener("loadstart", () => { player.dataset.state = "loading"; tell("Carregando prévia…"); });
-  media.addEventListener("waiting", () => { player.dataset.state = "loading"; tell("Carregando áudio…"); });
-  media.addEventListener("playing", () => { player.dataset.state = "playing"; tell(""); });
-  media.addEventListener("canplay", () => { if (!media.paused) player.dataset.state = "playing"; tell(""); });
-  media.addEventListener("pause", () => { player.dataset.state = "paused"; tell(""); });
-  media.addEventListener("ended", () => { player.dataset.state = "ended"; tell("Faixa concluída."); });
-  media.addEventListener("error", () => {
-    if (track) {
-      player.dataset.state = "error";
-      tell("A prévia não está disponível. Tente reproduzir novamente.");
-    }
-  });
+  function bindMedia() {
+    mediaEvents?.abort();
+    mediaEvents = new AbortController();
+    const on = (name, callback) => media.addEventListener(name, callback, { signal: mediaEvents.signal });
+    for (const event of ["timeupdate", "seeking", "seeked", "loadedmetadata"]) on(event, syncPosition);
+    on("loadstart", () => { player.dataset.state = "loading"; tell("Carregando prévia…"); });
+    on("waiting", () => {
+      clearTimeout(waitingTimer);
+      waitingTimer = setTimeout(() => {
+        if (!media.paused && media.readyState < HTMLMediaElement.HAVE_FUTURE_DATA) {
+          player.dataset.state = "loading";
+          tell("Carregando áudio…");
+        }
+      }, 250);
+    });
+    on("playing", () => { player.dataset.state = "playing"; tell(""); });
+    on("canplay", () => { if (!media.paused) player.dataset.state = "playing"; tell(""); });
+    on("pause", () => { player.dataset.state = "paused"; tell(""); });
+    on("ended", () => { player.dataset.state = "ended"; syncPosition(); tell(""); });
+    on("error", () => {
+      if (track) {
+        player.dataset.state = "error";
+        tell("A prévia não está disponível. Tente reproduzir novamente.");
+      }
+    });
+  }
+
+  bindMedia();
 
   new ResizeObserver(() => {
     document.documentElement.style.setProperty("--player-space", player.offsetHeight + "px");

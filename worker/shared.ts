@@ -14,6 +14,7 @@ export interface Bindings {
   MAIL_FROM?: string
   DAILY_EMAIL_LIMIT?: string
   DEV_MAIL?: string
+  PUBLIC_ORIGIN?: string
   STORAGE_LIMIT_BYTES?: string
   MONTHLY_OPERATION_LIMIT?: string
   RETENTION_DAYS?: string
@@ -89,6 +90,11 @@ export async function equalSecrets(a: string, b: string) {
   return crypto.subtle.timingSafeEqual(left,right)
 }
 export function isLocal(c: Ctx) { return ['localhost','127.0.0.1','[::1]'].includes(new URL(c.req.url).hostname) }
+export function requestOrigin(c: Ctx) {
+  const request = new URL(c.req.url)
+  const origin = c.env.PUBLIC_ORIGIN
+  return origin && request.host===new URL(origin).host ? origin : request.origin
+}
 export function budgets(env: Bindings) {
   return { storageLimit: config(env.STORAGE_LIMIT_BYTES, 1024**3,0), operationLimit: config(env.MONTHLY_OPERATION_LIMIT, 100000,0), month:new Date().toISOString().slice(0,7) }
 }
@@ -97,6 +103,17 @@ export async function operation(env: Bindings) {
   const {meta} = await env.DB.prepare(`INSERT INTO operations(month,count) SELECT ?,1 WHERE ?>0
     ON CONFLICT(month) DO UPDATE SET count=count+1 WHERE count<?`).bind(month,operationLimit,operationLimit).run()
   requireValue(meta.changes, 503, 'operation_budget_reached')
+}
+export async function streamOperation(env: Bindings, shareId: string) {
+  const {month,operationLimit} = budgets(env)
+  const streamLimit = operationLimit - Math.ceil(operationLimit/10)
+  const inviteLimit = Math.ceil(streamLimit/4)
+  // The D1 triggers charge the global budget only when the per-invite write succeeds.
+  const {meta} = await env.DB.prepare(`INSERT INTO stream_operations(share_id,month,count)
+    SELECT ?,?,1 WHERE ?>0 AND COALESCE((SELECT count FROM operations WHERE month=?),0)<?
+    ON CONFLICT(share_id,month) DO UPDATE SET count=count+1 WHERE stream_operations.count<?`)
+    .bind(shareId,month,inviteLimit,month,streamLimit,inviteLimit).run()
+  requireValue(meta.changes,429,'stream_budget_reached')
 }
 export async function throttle(env: Bindings, scope: string, limit: number, duration: number) {
   const {meta} = await env.DB.prepare(`INSERT INTO rate_windows(scope,hits,until) VALUES(?,1,unixepoch()+?)
@@ -107,6 +124,7 @@ export async function throttle(env: Bindings, scope: string, limit: number, dura
 }
 export async function cleanup(env: Bindings) {
   const ttl = config(env.RETENTION_DAYS,90)
+  const {month} = budgets(env)
   for (const [table, condition] of [
     ['events','at < unixepoch()-?'], ['rate_windows','until <= unixepoch()'], ['sessions','expires <= unixepoch()'],
     ['dev_mail','expires <= unixepoch()'],
@@ -116,4 +134,6 @@ export async function cleanup(env: Bindings) {
     await (table === 'events' ? q.bind(ttl*86400) : q).run()
   }
   await env.DB.prepare('UPDATE shares SET otp_hash=NULL,otp_expires=NULL WHERE otp_expires<=unixepoch()').run()
+  await env.DB.prepare('DELETE FROM stream_operations WHERE rowid IN (SELECT rowid FROM stream_operations WHERE month<? LIMIT 2000)')
+    .bind(month).run()
 }

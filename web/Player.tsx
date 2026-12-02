@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react'
-import WaveSurfer from 'wavesurfer.js'
 import type Hls from 'hls.js'
 import { accessNotice, api, clock, errorNotice, type AccessNotice, type Grant, type Track } from './api'
 import { Icon } from './Icon'
+import { keyboardPosition, mountWaveform } from '../studio/static/player-shared.mjs'
+import '../studio/static/player-shared.css'
 
 type Playback = 'ready' | 'connecting' | 'buffering' | 'playing' | 'paused' | 'ended' | 'failed'
 type Direction = 'previous' | 'next'
@@ -54,12 +55,8 @@ function timeMarks(duration: number) {
 }
 
 const feedback: Readonly<Partial<Record<Playback, string>>> = {
-  ready: 'Pronta para ouvir',
   connecting: 'Autorizando reprodução…',
   buffering: 'Carregando áudio…',
-  playing: 'Em reprodução',
-  paused: 'Em pausa',
-  ended: 'Reprodução concluída',
 }
 
 export function Player({
@@ -68,14 +65,17 @@ export function Player({
 }: PlayerProps) {
   const media = useRef<HTMLAudioElement>(null)
   const surface = useRef<HTMLDivElement>(null)
+  const waveform = useRef<ReturnType<typeof mountWaveform>>(null)
   const hover = useRef<HTMLDivElement>(null)
   const hoverTime = useRef<HTMLSpanElement>(null)
+  const scrubPointer = useRef<number | null>(null)
   const engine = useRef<Hls | null>(null)
   const live = useRef(false)
   const requesting = useRef(false)
   const grant = useRef(track.grantId)
   const source = useRef('')
   const nativeResume = useRef(0)
+  const lastPositionWrite = useRef(0)
   const playbackAttempt = useRef(0)
   const [phase, setPhase] = useState<Playback>(() => track.grantId && saved(track.grantId) === -1 ? 'ended' : 'ready')
   const [position, setPosition] = useState(phase === 'ended' ? track.duration : 0)
@@ -87,40 +87,36 @@ export function Player({
   const maxPosition = Math.max(0, track.duration - .05)
 
   useEffect(() => {
+    const wave = mountWaveform(surface.current!, track.peaks)
+    waveform.current = wave
+    return () => { wave?.destroy(); waveform.current = null }
+  }, [track.peaks])
+
+  useEffect(() => {
+    waveform.current?.setProgress(position / track.duration)
+  }, [position, track.duration, track.peaks])
+
+  useEffect(() => {
     live.current = true
     const audio = media.current!
-    // Supplied peaks draw immediately against the same media element used for HLS.
-    const wave = track.peaks.length && track.duration > 0 ? WaveSurfer.create({
-      container: surface.current!,
-      media: audio,
-      peaks: [track.peaks],
-      duration: track.duration,
-      height: 'auto',
-      barWidth: 2,
-      barGap: 1,
-      barMinHeight: 2,
-      barRadius: 0,
-      waveColor: '#4A4A4A',
-      progressColor: '#FFFFFF',
-      cursorColor: '#FFFFFF',
-      cursorWidth: 2,
-      interact: false,
-      normalize: true,
-    }) : null
-    wave?.on('error', () => { /* Media events handle playback errors. */ })
-    if (grant.current && saved(grant.current) === -1) {
-      wave?.once('ready', () => wave.getRenderer().renderProgress(1))
+    const flush = () => {
+      const id = grant.current
+      if (id && source.current && audio.currentTime > 0 && !audio.ended && saved(id) !== -1) {
+        save(id, audio.currentTime)
+      }
     }
+    window.addEventListener('pagehide', flush)
     return () => {
+      flush()
+      window.removeEventListener('pagehide', flush)
       live.current = false
       engine.current?.destroy()
       engine.current = null
-      wave?.destroy()
       audio.pause()
       audio.removeAttribute('src')
       audio.load()
     }
-  }, [track.id, track.duration, track.peaks])
+  }, [track.id])
 
   useEffect(() => {
     if (!media.current) return
@@ -134,7 +130,8 @@ export function Player({
     media.current?.pause()
     setSeekReady(false)
     setPhase('failed')
-    const problem = accessNotice(kind === 'connection_failed' || !navigator.onLine ? 'connection_failed' : 'media_unavailable')
+    const problem = accessNotice(status === 429 ? 'stream_budget_reached' :
+      kind === 'connection_failed' || !navigator.onLine ? 'connection_failed' : 'media_unavailable')
     setMessage(problem)
     if (status !== 401 && status !== 403) return
     // The streaming route intentionally discloses little. Recheck the room for access feedback.
@@ -159,7 +156,7 @@ export function Player({
     setMessage(null)
     try {
       const supportsNative = !!audio.canPlayType('application/vnd.apple.mpegurl')
-      const HlsEngine = supportsNative ? null : (await import('hls.js')).default
+      const HlsEngine = supportsNative ? null : (await import('hls.js/light')).default
       if (!live.current) return
       if (!supportsNative && !HlsEngine?.isSupported()) {
         setMessage(accessNotice('unsupported_audio'))
@@ -172,6 +169,7 @@ export function Player({
       onGrant(track.id, auth.grantId, auth.remaining)
       if (!live.current) return
       grant.current = auth.grantId
+      lastPositionWrite.current = 0
 
       const manifest = new URL(auth.manifest, location.origin)
       if (manifest.origin !== location.origin) throw new Error('Origem de mídia inválida')
@@ -230,34 +228,40 @@ export function Player({
     const next = Math.max(0, Math.min(maxPosition, time))
     audio.currentTime = next
     setPosition(next)
+    if (grant.current) save(grant.current, next)
+    lastPositionWrite.current = performance.now()
   }
 
   function handleSeekKey(event: KeyboardEvent<HTMLInputElement>) {
     const current = media.current?.currentTime ?? position
-    let target
-    switch (event.key) {
-      case 'ArrowRight':
-      case 'ArrowUp': target = current + 5; break
-      case 'ArrowLeft':
-      case 'ArrowDown': target = current - 5; break
-      case 'PageUp': target = current + track.duration / 10; break
-      case 'PageDown': target = current - track.duration / 10; break
-      case 'Home': target = 0; break
-      case 'End': target = maxPosition; break
-      default: return
-    }
+    const target = keyboardPosition(event.key, current, track.duration)
+    if (target === undefined) return
     event.preventDefault()
     seek(target)
   }
 
-  function showHover(event: PointerEvent<HTMLDivElement>) {
-    if (!allowSeek || event.pointerType === 'touch' || !hover.current || !hoverTime.current) return
-    const { left, width } = event.currentTarget.getBoundingClientRect()
-    const fraction = Math.max(0, Math.min(1, (event.clientX - left) / width))
+  function pointerFraction(clientX: number) {
+    const plot = surface.current?.parentElement
+    if (!plot) return 0
+    const { left, width } = plot.getBoundingClientRect()
+    return width > 0 ? Math.max(0, Math.min(1, (clientX - left) / width)) : 0
+  }
+
+  function showHover(event: PointerEvent<HTMLElement>) {
+    if (!canSeek || (event.pointerType === 'touch' && scrubPointer.current === null) || !hover.current || !hoverTime.current) return
+    const fraction = pointerFraction(event.clientX)
     hover.current.hidden = false
     hover.current.style.left = fraction * 100 + '%'
     hover.current.dataset.edge = fraction < .09 ? 'start' : fraction > .91 ? 'end' : ''
     hoverTime.current.textContent = clock(fraction * track.duration)
+  }
+
+  function finishScrub(event: PointerEvent<HTMLInputElement>, commit: boolean) {
+    if (event.pointerId !== scrubPointer.current) return
+    scrubPointer.current = null
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId)
+    if (hover.current) hover.current.hidden = true
+    if (commit) seek(pointerFraction(event.clientX) * track.duration)
   }
 
   function loadMetadata() {
@@ -274,7 +278,11 @@ export function Player({
     const audio = media.current
     if (!audio) return
     setPosition(audio.currentTime)
-    if (grant.current && audio.currentTime > 0 && !audio.ended) save(grant.current, audio.currentTime)
+    const now = performance.now()
+    if (grant.current && source.current && audio.currentTime > 0 && !audio.ended && now - lastPositionWrite.current >= 1000) {
+      save(grant.current, audio.currentTime)
+      lastPositionWrite.current = now
+    }
   }
 
   function complete() {
@@ -288,12 +296,6 @@ export function Player({
     phase === 'paused' || position > 0 ? 'Retomar' : 'Reproduzir'
 
   return <section aria-label="Player" className="player">
-    <div className="player-meta">
-      <span className="eyebrow">Faixa {String(index + 1).padStart(2, '0')} <span aria-hidden="true">/</span> {String(trackCount).padStart(2, '0')}</span>
-      <span className="playback-status" data-phase={phase} role="status">
-        {feedback[phase] && <><i aria-hidden="true"/>{feedback[phase]}</>}
-      </span>
-    </div>
     <h1 id="track-heading" tabIndex={-1}>{track.title}</h1>
     <p className="track-version">{track.version}</p>
     {track.description && <p className="description">{track.description}</p>}
@@ -303,7 +305,9 @@ export function Player({
       onPlaying={() => setPhase('playing')}
       onWaiting={() => { if (!media.current?.paused && source.current) setPhase('buffering') }}
       onPause={() => {
-        if (!media.current?.ended && source.current) {
+        const audio = media.current
+        if (audio && !audio.ended && source.current) {
+          if (grant.current && audio.currentTime > 0 && saved(grant.current) !== -1) save(grant.current, audio.currentTime)
           setPhase((current) => current === 'connecting' || current === 'failed' ? current : 'paused')
         }
       }}
@@ -312,15 +316,26 @@ export function Player({
       onError={() => { if (source.current) streamError(undefined, media.current?.error?.code === 2 ? 'connection_failed' : undefined) }}
     />
 
-    <div className="wave" data-phase={phase}>
+    <div className="wave transport-wave" data-phase={phase}>
       <div className="wave-plot" onPointerMove={showHover}
-        onPointerLeave={() => { if (hover.current) hover.current.hidden = true }}>
+        onPointerLeave={() => { if (scrubPointer.current === null && hover.current) hover.current.hidden = true }}>
         <div className="wave-render" ref={surface} aria-hidden="true"/>
         {!track.peaks.length && <p className="no-wave">Waveform indisponível</p>}
         <div className="wave-hover" ref={hover} hidden aria-hidden="true"><span ref={hoverTime}/></div>
-        {allowSeek && <input className="seek-range" aria-label="Posição na faixa" aria-describedby="seek-note"
+        {allowSeek && <input className="seek-range" aria-label="Posição na faixa"
           aria-valuetext={clock(position) + ' de ' + clock(track.duration)}
           type="range" min={0} max={maxPosition} step={.01} disabled={!canSeek} value={Math.min(maxPosition, position)}
+          onPointerDown={(event) => {
+            if (!event.isPrimary || event.button !== 0 || !canSeek) return
+            event.preventDefault()
+            event.currentTarget.focus({ preventScroll: true })
+            event.currentTarget.setPointerCapture(event.pointerId)
+            scrubPointer.current = event.pointerId
+            showHover(event)
+          }}
+          onPointerUp={(event) => finishScrub(event, true)}
+          onPointerCancel={(event) => finishScrub(event, false)}
+          onLostPointerCapture={(event) => finishScrub(event, false)}
           onKeyDown={handleSeekKey} onChange={(event) => seek(event.currentTarget.valueAsNumber)}/>}
       </div>
       <div className="wave-ruler" aria-hidden="true">
@@ -332,28 +347,26 @@ export function Player({
 
     <div className="player-controls">
       <div className="transport" aria-label="Controles de reprodução" role="group">
-        <button type="button" className="icon-button" id="previous-track" onClick={() => onNavigate('previous')}
-          disabled={index === 0} aria-label="Faixa anterior" title="Faixa anterior"><Icon name="previous"/></button>
-        <button type="button" className="primary play-button" onClick={toggle} disabled={phase === 'connecting' || !canPlay}>
-          <Icon name={active ? 'pause' : ended ? 'retry' : 'play'}/>{action}
+        {trackCount > 1 && <button type="button" className="icon-button" id="previous-track" onClick={() => onNavigate('previous')}
+          disabled={index === 0} aria-label="Faixa anterior" title="Faixa anterior"><Icon name="previous"/></button>}
+        <button type="button" className="primary play-button transport-play" onClick={toggle} disabled={phase === 'connecting' || !canPlay}>
+          <Icon name={active ? 'pause' : 'play'}/>{action}
         </button>
-        <button type="button" className="icon-button" id="next-track" onClick={() => onNavigate('next')}
-          disabled={index + 1 >= trackCount} aria-label="Próxima faixa" title="Próxima faixa"><Icon name="next"/></button>
+        {trackCount > 1 && <button type="button" className="icon-button" id="next-track" onClick={() => onNavigate('next')}
+          disabled={index + 1 >= trackCount} aria-label="Próxima faixa" title="Próxima faixa"><Icon name="next"/></button>}
       </div>
       <div className="times" aria-label={'Tempo ' + clock(position) + ' de ' + clock(track.duration)}>
         <time>{clock(position)}</time><span aria-hidden="true">/</span><time>{clock(track.duration)}</time>
       </div>
-      <div className="volume" role="group" aria-label="Controles de volume">
-        <button type="button" className="icon-button" onClick={onMute} aria-label={muted || volume === 0 ? 'Ativar som' : 'Silenciar'}
+      <div className="transport-volume" role="group" aria-label="Controles de volume">
+        <button type="button" className="transport-mute" onClick={onMute} aria-label={muted || volume === 0 ? 'Ativar som' : 'Silenciar'}
           title={muted || volume === 0 ? 'Ativar som' : 'Silenciar'}><Icon name={muted || volume === 0 ? 'muted' : 'volume'}/></button>
         <input aria-label="Volume" type="range" min="0" max="1" step=".01" value={muted ? 0 : volume}
           onChange={(event) => onVolume(event.currentTarget.valueAsNumber)}/>
       </div>
     </div>
 
-    <p className="seek-note" id="seek-note">{allowSeek ?
-      canSeek ? 'Clique ou arraste na waveform para buscar · setas avançam ou voltam 5 s.' : 'A busca fica disponível após iniciar a reprodução.' :
-      'Este convite permite ouvir a faixa em sequência.'}</p>
+    <div role="status" className="seek-note" hidden={!feedback[phase]}>{feedback[phase]}</div>
     {ended && canPlay && remaining !== null && <p className="seek-note">Ouvir de novo usa mais uma reprodução.</p>}
     {!canPlay && !message && <PlaybackNotice notice={accessNotice('play_limit')}/>}
     {message && <PlaybackNotice notice={message} alert/>}

@@ -1,5 +1,5 @@
 import { createRemoteJWKSet, errors, jwtVerify } from 'jose'
-import { Fault, isLocal, requireValue } from './shared'
+import { Fault, isLocal, requestOrigin, requireValue } from './shared'
 import type { Ctx } from './shared'
 
 export const googleCallbackPath = '/google/callback'
@@ -9,7 +9,7 @@ const googleKeys = createRemoteJWKSet(new URL('https://www.googleapis.com/oauth2
 
 export function googleConfig(c:Ctx) {
   const { GOOGLE_CLIENT_ID: clientId, GOOGLE_CLIENT_SECRET: clientSecret, GOOGLE_REDIRECT_URI: redirectUri } = c.env
-  const origin = new URL(c.req.url).origin
+  const origin = requestOrigin(c)
   requireValue(clientId && clientSecret && redirectUri === origin+'/api/rooms'+googleCallbackPath &&
     (origin.startsWith('https://') || isLocal(c)),503,'google_unconfigured')
   return {clientId,clientSecret,redirectUri}

@@ -1,6 +1,6 @@
 import { Hono } from 'hono'
 import { getCookie, setCookie } from 'hono/cookie'
-import { active, config, equalSecrets, Fault, isLocal, iso, json, mac, now, operation, requireValue, secretPattern, throttle, token, uuid } from './shared'
+import { active, config, equalSecrets, Fault, isLocal, iso, json, mac, now, requestOrigin, requireValue, secretPattern, streamOperation, throttle, token, uuid } from './shared'
 import type { App, Ctx, Data } from './shared'
 import { objectKey } from './admin'
 import { googleAuthorization, googleCallbackPath, googleConfig, googleIdentity } from './google'
@@ -10,7 +10,7 @@ rooms.get(googleCallbackPath,finishGoogle)
 rooms.use('/:id/*', async (c,next) => {
   requireValue(uuid.test(c.req.param('id')),404,'share_unavailable')
   if (c.req.method!=='GET') {
-    requireValue(c.req.header('Origin')===new URL(c.req.url).origin,403,'origin_rejected')
+    requireValue(c.req.header('Origin')===requestOrigin(c),403,'origin_rejected')
   }
   await next()
 })
@@ -267,7 +267,7 @@ rooms.get('/:id/stream/:track/:grant/:name',async c=>{
     const result = await c.env.DB.prepare('UPDATE grants SET last_segment=MAX(last_segment,?) WHERE id=? AND last_segment+1>=?').bind(index,grant,index).run()
     requireValue(result.meta.changes,403,'seek_disabled')
   }
-  await operation(c.env)
+  await streamOperation(c.env,id)
   const object = await c.env.AUDIO.get(objectKey(id,track,name))
   requireValue(object,404,'media_unavailable')
   return new Response(object.body,{headers:{'Content-Type':match?'video/mp2t':'application/vnd.apple.mpegurl','Content-Length':String(object.size)}})

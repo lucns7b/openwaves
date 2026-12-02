@@ -19,6 +19,10 @@ from .cloud import Offline
 from .service import AUDIO_TYPES
 from .store import Invalid, PACKAGE, uid
 
+COOKIE_NAME = "__Host-owstudio"
+COOKIE_FLAGS = "; Path=/; HttpOnly; Secure; SameSite=Strict"
+REMEMBER_SECONDS = 30 * 24 * 3600
+SESSION_SECONDS = 8 * 3600
 
 class RequestError(Exception):
     def __init__(self, status, message):
@@ -32,7 +36,11 @@ class LocalServer(ThreadingHTTPServer):
     def __init__(self, address, studio):
         super().__init__(address, Handler)
         self.studio = studio
-        self.sessions = {}
+        self.sessions_database = studio.store.home / "sessions.sqlite3"
+        with studio.store.connect(self.sessions_database) as db:
+            db.execute("""CREATE TABLE IF NOT EXISTS sessions (
+                token BLOB PRIMARY KEY, expires INTEGER NOT NULL, csrf TEXT NOT NULL
+            )""")
         self.failures = deque()
         self.guard = threading.Lock()
         self.uploads = threading.BoundedSemaphore(2)
@@ -50,12 +58,15 @@ class Handler(BaseHTTPRequestHandler):
         super().setup()
         self.connection.settimeout(60)
 
-    def reply(self,status,payload,media="application/json; charset=utf-8",cookie=None,style_nonce=None):
+    def reply(self,status,payload,media="application/json; charset=utf-8",cookie=None,style_nonce=None,etag=None):
         body = json.dumps(payload,ensure_ascii=False).encode() if isinstance(payload,dict) else payload
         self.send_response(status)
         self.send_header("Content-Type",media)
-        self.send_header("Content-Length",str(len(body)))
-        self.send_header("Cache-Control","no-store")
+        if status != 304:
+            self.send_header("Content-Length",str(len(body)))
+        self.send_header("Cache-Control","private, no-cache" if etag else "no-store")
+        if etag:
+            self.send_header("ETag",etag)
         self.send_header("X-Content-Type-Options","nosniff")
         self.send_header("X-Robots-Tag","noindex, nofollow")
         self.send_header("Referrer-Policy","no-referrer")
@@ -65,6 +76,18 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Set-Cookie",cookie)
         self.end_headers()
         self.wfile.write(body)
+
+    def static_reply(self, content, media):
+        etag = '"' + hashlib.sha256(content).hexdigest() + '"'
+        validators = {
+            value.strip().removeprefix("W/")
+            for header in self.headers.get_all("If-None-Match", [])
+            for value in header.split(",")
+        }
+        if etag in validators or "*" in validators:
+            self.reply(304,b"",media,etag=etag)
+        else:
+            self.reply(200,content,media,etag=etag)
 
     def check_host(self,write=False):
         host = self.headers.get("Host","").lower()
@@ -80,20 +103,28 @@ class Handler(BaseHTTPRequestHandler):
         try:
             cookies.load(self.headers.get("Cookie",""))
         except CookieError:
-            return b""
-        token = cookies.get("__Host-owstudio")
-        return hashlib.sha256(token.value.encode()).digest() if token else b""
+            return None
+        token = cookies.get(COOKIE_NAME)
+        return self.session_digest(token.value) if token and re.fullmatch(r"[A-Za-z0-9_-]{43}", token.value) else None
+
+    def session_digest(self, token):
+        return hmac.digest(self.server.studio.store.login, token.encode("ascii"), "sha256")
+
+    def session_db(self):
+        return self.server.studio.store.connect(self.server.sessions_database)
 
     def session(self,write=False):
         key = self.key()
-        with self.server.guard:
-            session = self.server.sessions.get(key)
-            if not session or session[0] <= time.monotonic():
-                self.server.sessions.pop(key,None)
-                raise RequestError(401,"Entre no estúdio para continuar.")
-            if write and not hmac.compare_digest(self.headers.get("X-Studio-CSRF","").encode(),session[1].encode()):
-                raise RequestError(403,"Atualize a página para renovar a proteção da sessão.")
-            return session[1]
+        session = None
+        if key is not None:
+            with self.session_db() as db:
+                session = db.execute("SELECT csrf FROM sessions WHERE token=? AND expires>?", (key, int(time.time()))).fetchone()
+        if not session:
+            raise RequestError(401,"Entre no estúdio para continuar.")
+        csrf = session["csrf"]
+        if write and not hmac.compare_digest(self.headers.get("X-Studio-CSRF","").encode(),csrf.encode()):
+            raise RequestError(403,"Atualize a página para renovar a proteção da sessão.")
+        return csrf
 
     def length(self,limit):
         lengths = self.headers.get_all("Content-Length",[])
@@ -128,12 +159,18 @@ class Handler(BaseHTTPRequestHandler):
                 failures.append(t)
                 raise RequestError(401,"Credencial inválida.")
             failures.clear()
-            self.server.sessions = {k:v for k,v in self.server.sessions.items() if v[0] > t}
-            if len(self.server.sessions)>=32:
-                del self.server.sessions[next(iter(self.server.sessions))]
-            token, csrf = secrets.token_urlsafe(32),secrets.token_urlsafe(24)
-            self.server.sessions[hashlib.sha256(token.encode()).digest()] = (t+8*3600,csrf)
-        self.reply(200,{"csrf":csrf},cookie="__Host-owstudio=" + token + "; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=28800")
+        remember = data.get("remember", True) is True
+        lifetime = REMEMBER_SECONDS if remember else SESSION_SECONDS
+        token, csrf = secrets.token_urlsafe(32),secrets.token_urlsafe(24)
+        now = int(time.time())
+        with self.session_db() as db:
+            db.execute("DELETE FROM sessions WHERE expires<=? OR token=?", (now, self.key()))
+            db.execute("INSERT INTO sessions VALUES (?,?,?)", (self.session_digest(token), now + lifetime, csrf))
+            db.execute("DELETE FROM sessions WHERE rowid IN (SELECT rowid FROM sessions ORDER BY rowid DESC LIMIT -1 OFFSET 32)")
+        cookie = COOKIE_NAME + "=" + token + COOKIE_FLAGS
+        if remember:
+            cookie += "; Max-Age=" + str(lifetime)
+        self.reply(200,{"csrf":csrf},cookie=cookie)
 
     def upload(self, path):
         studio = self.server.studio
@@ -152,6 +189,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self.server.uploads.acquire(blocking=False):
             raise RequestError(429,"Há dois arquivos em processamento. Aguarde.")
         try:
+            checksum = hashlib.sha256() if path == "/api/import" else None
             with tempfile.NamedTemporaryFile(dir=studio.store.home/"temp",suffix=suffix,delete=False) as tmp:
                 source = Path(tmp.name)
                 try:
@@ -161,14 +199,16 @@ class Handler(BaseHTTPRequestHandler):
                         if not part:
                             raise Invalid("O envio do arquivo foi interrompido.")
                         tmp.write(part)
+                        if checksum is not None:
+                            checksum.update(part)
                         remaining -= len(part)
                 except BaseException:
                     tmp.close()
                     source.unlink(missing_ok=True)
                     raise
             try:
-                if path == "/api/import":
-                    return studio.import_audio(source,metadata)
+                if checksum is not None:
+                    return studio.import_audio(source,metadata,checksum.hexdigest())
                 return studio.investigate(source,metadata.get("speed") is True)
             finally:
                 source.unlink(missing_ok=True)
@@ -181,11 +221,13 @@ class Handler(BaseHTTPRequestHandler):
         path = urlsplit(self.path).path
         if not write:
             if path == "/room.webp":
-                self.reply(200,(PACKAGE.parent/"public"/"room.webp").read_bytes(),"image/webp")
+                self.static_reply((PACKAGE.parent/"public"/"room.webp").read_bytes(),"image/webp")
                 return
             assets = {"/":("index.html","text/html; charset=utf-8"),
                       "/app.js":("app.js","application/javascript"),
                       "/player.js":("player.js","application/javascript"),
+                      "/player-shared.mjs":("player-shared.mjs","application/javascript"),
+                      "/player-shared.css":("player-shared.css","text/css"),
                       "/vendor/wavesurfer.js":("vendor/wavesurfer-8.1.1.min.js","application/javascript"),
                       "/style.css":("style.css","text/css"),"/refinement.css":("refinement.css","text/css"),
                       "/share.css":("share.css","text/css"),"/design-system":("components.html","text/html; charset=utf-8")}
@@ -204,9 +246,16 @@ class Handler(BaseHTTPRequestHandler):
                 nonce = secrets.token_urlsafe(24) if path == "/" else None
                 if nonce:
                     content = content.replace(b"__WAVE_STYLE_NONCE__",nonce.encode("ascii"))
-                self.reply(200,content,mime,style_nonce=nonce)
+                if mime.startswith("text/html"):
+                    self.reply(200,content,mime,style_nonce=nonce)
+                else:
+                    self.static_reply(content,mime)
                 return
             csrf = self.session()
+            version = re.fullmatch(r"/api/versions/([a-f0-9-]{36})", path)
+            if version:
+                self.reply(200,studio.store.one("SELECT sha256 FROM versions WHERE id=?", (version[1],)))
+                return
             waveform = re.fullmatch(r"/api/waveform/([a-f0-9-]{36})", path)
             if waveform:
                 track = studio.store.one("SELECT duration,peaks FROM versions WHERE id=?", (waveform[1],))
@@ -217,7 +266,10 @@ class Handler(BaseHTTPRequestHandler):
                 self.preview(preview[1])
                 return
             if path == "/api/state":
-                self.reply(200,dict(studio.state(),csrf=csrf))
+                requested = self.headers.get("X-Studio-Sections")
+                sections = set(requested.split(",")) if requested else None
+                self.reply(200,dict(studio.state(include_checksums=self.headers.get("X-Studio-Catalog") != "summary",
+                                                sections=sections),csrf=csrf))
                 return
             if path == "/api/usage":
                 self.reply(200,studio.cloud.call("GET","usage"))
@@ -228,21 +280,23 @@ class Handler(BaseHTTPRequestHandler):
             return
         self.session(True)
         if path == "/api/logout":
-            with self.server.guard:
-                self.server.sessions.pop(self.key(),None)
-            self.reply(200,{},cookie="__Host-owstudio=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0")
+            with self.session_db() as db:
+                db.execute("DELETE FROM sessions WHERE token=?", (self.key(),))
+            self.reply(200,{},cookie=COOKIE_NAME + "=" + COOKIE_FLAGS + "; Max-Age=0")
             return
         if path in ("/api/import","/api/investigate"):
             result = self.upload(path)
         elif path == "/api/backup":
             self.data()
             with studio.lock:
+                if studio.publishing:
+                    raise Invalid("Aguarde a publicação terminar para criar o backup.")
                 dest = backup(studio.store,studio.store.home/"backups"/("openwaves-"+uid()+".zip"))
                 result = {"file":str(dest)}
         else:
-            actions = {"demo":studio.demo_action,"recipient":studio.recipient,"playlist":studio.playlist,
+            actions = {"demo":studio.demo_action,"primary-version":studio.set_primary_version,"recipient":studio.recipient,"recipient-email":studio.add_recipient_email,"playlist":studio.playlist,
                        "share":studio.share,"publish":studio.publish,"link":studio.link,"revoke":studio.revoke,
-                       "settings":studio.settings,"events":studio.events}
+                       "settings":studio.settings,"events":studio.events,"delete":studio.delete}
             action = actions.get(path.removeprefix("/api/")) if path.startswith("/api/") else None
             if not action:
                 raise RequestError(404,"Operação desconhecida.")
@@ -251,23 +305,25 @@ class Handler(BaseHTTPRequestHandler):
 
     def preview(self, version):
         studio = self.server.studio
-        from audio.pipeline import FFMPEG, INPUT_OPTIONS, MAX_SECONDS, run
-        with self.server.preview_lock:
-            info = studio.store.one("SELECT suffix FROM versions WHERE id=?", (version,))
-            folder = studio.store.home / "previews"
-            folder.mkdir(mode=0o700, exist_ok=True)
-            target = folder / (version + ".mp3")
-            if not target.exists():
-                original = studio.store.home / "originals" / (version + info["suffix"])
-                with tempfile.TemporaryDirectory(dir=folder) as temp:
-                    ready = Path(temp) / "preview.mp3"
-                    run([*FFMPEG, *INPUT_OPTIONS, "-i", str(original), "-map", "0:a:0",
-                         "-map_metadata", "-1", "-t", str(MAX_SECONDS), "-c:a", "libmp3lame",
-                         "-b:a", "192k", str(ready)])
-                    with studio.lock:
-                        studio.store.one("SELECT id FROM versions WHERE id=?", (version,))
-                        ready.replace(target)
+        info = studio.store.one("SELECT suffix FROM versions WHERE id=?", (version,))
+        folder = studio.store.home / "previews"
+        target = folder / (version + ".mp3")
+        try:
             stream = target.open("rb")
+        except FileNotFoundError:
+            with self.server.preview_lock:
+                if not target.exists():
+                    from audio.pipeline import FFMPEG, MAX_SECONDS, read_audio
+                    folder.mkdir(mode=0o700, exist_ok=True)
+                    original = studio.store.home / "originals" / (version + info["suffix"])
+                    with tempfile.TemporaryDirectory(dir=folder) as temp:
+                        ready = Path(temp) / "preview.mp3"
+                        read_audio(FFMPEG, original, ["-map", "0:a:0", "-map_metadata", "-1", "-t",
+                                   str(MAX_SECONDS), "-c:a", "libmp3lame", "-b:a", "192k", str(ready)])
+                        with studio.lock:
+                            studio.store.one("SELECT id FROM versions WHERE id=?", (version,))
+                            ready.replace(target)
+                stream = target.open("rb")
         with stream:
             size = stream.seek(0, 2)
             start, end = 0, size - 1

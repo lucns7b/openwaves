@@ -20,10 +20,22 @@ async function localSecret(file) {
 }
 const admin=await localSecret(process.env.OPENWAVES_ADMIN_TOKEN_FILE || path.join(state,'admin-token'))
 const auth=await localSecret(path.join(state,'auth-secret'))
-const googleVars=['GOOGLE_CLIENT_ID','GOOGLE_CLIENT_SECRET','GOOGLE_REDIRECT_URI']
-  .filter(key=>process.env[key])
-  .map(key=>`${key}=${JSON.stringify(process.env[key])}\n`).join('')
-await writeFile(path.join(state,'.dev.vars'),`ADMIN_TOKEN=${admin}\nAUTH_SECRET=${auth}\nDEV_MAIL=1\n${googleVars}`,{mode:0o600})
+const publicOrigin=process.env.OPENWAVES_PUBLIC_ORIGIN
+if(publicOrigin && (new URL(publicOrigin).origin!==publicOrigin || !publicOrigin.startsWith('https://'))) {
+  throw Error('OPENWAVES_PUBLIC_ORIGIN precisa ser uma origem HTTPS sem caminho.')
+}
+const bindings={ADMIN_TOKEN:admin,AUTH_SECRET:auth}
+for(const key of ['GOOGLE_CLIENT_ID','GOOGLE_CLIENT_SECRET','GOOGLE_REDIRECT_URI','RESEND_API_KEY','MAIL_FROM']) {
+  if(process.env[key])bindings[key]=process.env[key]
+}
+if(publicOrigin){
+  bindings.PUBLIC_ORIGIN=publicOrigin
+  bindings.GOOGLE_REDIRECT_URI=publicOrigin+'/api/rooms/google/callback'
+}else{
+  bindings.DEV_MAIL='1'
+}
+const variables=Object.entries(bindings).map(([name,value])=>`${name}=${JSON.stringify(value)}\n`).join('')
+await writeFile(path.join(state,'.dev.vars'),variables,{mode:0o600})
 const config=JSON.parse(await readFile(path.join(root,'wrangler.jsonc'),'utf8'))
 config.main=path.join(root,config.main)
 config.assets.directory=path.join(root,config.assets.directory)

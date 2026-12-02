@@ -1,0 +1,91 @@
+.transport-play {
+  background: #fff;
+  border-color: #fff;
+  color: #0b0b0b;
+  border-radius: 2px;
+}
+.transport-play:hover:not(:disabled) {
+  background: #e2e2e2;
+  border-color: #e2e2e2;
+  color: #0b0b0b;
+}
+.transport-icon {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.transport-icon[data-icon="play"] { fill: currentColor; }
+.transport-icon[data-icon="pause"] { stroke-width: 3; }
+.transport-wave { background: #0b0b0b; }
+.transport-volume { display: flex; align-items: center; flex: none; }
+.transport-volume .transport-mute {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  min-width: 34px;
+  height: 36px;
+  min-height: 36px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 2px;
+  background: transparent;
+  color: #cfcfcf;
+}
+.transport-volume .transport-mute:hover {
+  background: #1c1c1c;
+  color: #fff;
+}
+.transport-volume input[type="range"] {
+  appearance: none;
+  width: clamp(48px, 7vw, 76px);
+  height: 32px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.transport-volume input::-webkit-slider-runnable-track { height: 2px; background: #555; }
+.transport-volume input::-moz-range-track { height: 2px; background: #555; }
+.transport-volume input::-webkit-slider-thumb {
+  appearance: none;
+  width: 10px;
+  height: 10px;
+  background: #fff;
+  border-radius: 0;
+  margin-top: -4px;
+}
+.transport-volume input::-moz-range-thumb {
+  width: 10px;
+  height: 10px;
+  background: #fff;
+  border: 0;
+  border-radius: 0;
+}
+html { scrollbar-gutter: stable; }
+.waveform-layers {
+  --wave-progress: 0%;
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+.waveform-layers canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+}
+.waveform-played { clip-path: inset(0 calc(100% - var(--wave-progress)) 0 0); }
+.waveform-cursor {
+  position: absolute;
+  inset-block: 0;
+  left: clamp(0px, var(--wave-progress), calc(100% - 1px));
+  width: 1px;
+  background: #fff;
+}
