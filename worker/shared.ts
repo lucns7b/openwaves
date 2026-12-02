@@ -91,9 +91,13 @@ export async function equalSecrets(a: string, b: string) {
 }
 export function isLocal(c: Ctx) { return ['localhost','127.0.0.1','[::1]'].includes(new URL(c.req.url).hostname) }
 export function requestOrigin(c: Ctx) {
-  const request = new URL(c.req.url)
+  return c.env.PUBLIC_ORIGIN || new URL(c.req.url).origin
+}
+export function hasPublicHost(c: Ctx) {
   const origin = c.env.PUBLIC_ORIGIN
-  return origin && request.host===new URL(origin).host ? origin : request.origin
+  if (!origin) return false
+  const host = new URL(origin).host
+  return new URL(c.req.url).host===host || c.req.header('Host')?.toLowerCase()===host
 }
 export function budgets(env: Bindings) {
   return { storageLimit: config(env.STORAGE_LIMIT_BYTES, 1024**3,0), operationLimit: config(env.MONTHLY_OPERATION_LIMIT, 100000,0), month:new Date().toISOString().slice(0,7) }

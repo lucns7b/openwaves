@@ -1,10 +1,10 @@
 import { Hono } from 'hono'
-import { bounded, budgets, cleanup, digest, equalSecrets, Fault, integer, isLocal, iso, json, mac, now, operation, plain, requestOrigin, requireValue, secretPattern, str, token, uuid } from './shared'
+import { bounded, budgets, cleanup, digest, equalSecrets, Fault, hasPublicHost, integer, isLocal, iso, json, mac, now, operation, plain, requireValue, secretPattern, str, token, uuid } from './shared'
 import type { App, Ctx } from './shared'
 
 export const admin = new Hono<App>()
 admin.use('*', async (c,next) => {
-  requireValue(!c.env.PUBLIC_ORIGIN || requestOrigin(c)!==c.env.PUBLIC_ORIGIN,404,'not_found')
+  requireValue(!hasPublicHost(c),404,'not_found')
   const credential = c.req.header('Authorization') || ''
   requireValue(c.env.ADMIN_TOKEN?.length >= 32 && credential.length <= 1024 &&
     await equalSecrets(credential,'Bearer '+c.env.ADMIN_TOKEN),401,'admin_required')

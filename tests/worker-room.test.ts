@@ -22,14 +22,20 @@ const legacyId = randomUUID()
 const legacyTrack = randomUUID()
 const legacyGrant = randomUUID()
 let mf: Miniflare
+let tunnel: Miniflare
 let db: Awaited<ReturnType<Miniflare['getD1Database']>>
 beforeAll(async()=>{
   const compiled = await build({entryPoints:['worker/index.ts'],bundle:true,format:'esm',target:'es2022',write:false})
-  const vars = {ADMIN_TOKEN:adminSecret,AUTH_SECRET:randomBytes(32).toString('hex'),DEV_MAIL:'1',PUBLIC_ORIGIN:publicOrigin,...limits,
+  const vars = {ADMIN_TOKEN:adminSecret,AUTH_SECRET:randomBytes(32).toString('hex'),DEV_MAIL:'1',...limits,
     GOOGLE_CLIENT_ID:googleClient,GOOGLE_CLIENT_SECRET:'synthetic-test-secret',GOOGLE_REDIRECT_URI:googleRedirect}
+  const artifact = {mainModule:'worker.mjs',modules:{'worker.mjs':{type:'esm' as const,contents:compiled.outputFiles[0].text}}}
+  tunnel = new Miniflare({cf:false,logRequests:false,telemetry:{enabled:false},workers:[{config:{
+    name:'openwaves-tunnel-test',compatibilityDate:'2026-11-27',manifest:artifact,
+    env:{PUBLIC_ORIGIN:{type:'text',value:publicOrigin},ADMIN_TOKEN:{type:'text',value:adminSecret}}
+  }}]})
   mf = new Miniflare({cf:false,logRequests:false,telemetry:{enabled:false},workers:[{config:{
     name:'openwaves-test',compatibilityDate:'2026-11-27',
-    manifest:{mainModule:'worker.mjs',modules:{'worker.mjs':{type:'esm',contents:compiled.outputFiles[0].text}}},
+    manifest:artifact,
     env:{DB:{type:'d1',id:'DB'},AUDIO:{type:'r2',name:'test-audio'},
       ...Object.fromEntries(Object.entries(vars).map(([k,value])=>[k,{type:'text',value}]))}
   },dev:{outboundService:{type:'fetcher', async handler(request) {
@@ -66,7 +72,7 @@ beforeAll(async()=>{
   const streamLimits = (await readFile('migrations/0005_stream_operation_limits.sql','utf8')).trim()
   await db.batch(streamLimits.split(/;\s*(?=CREATE )/).map(statement=>db.prepare(statement)))
 })
-afterAll(async()=>{ await mf?.dispose() })
+afterAll(async()=>{ await Promise.all([mf?.dispose(),tunnel?.dispose()]) })
 const adminPath = '/api/admin/shares'
 function http(path:string,method='GET',payload?:unknown,headers:Record<string,string>={}) {
   const raw = payload instanceof Uint8Array || typeof payload==='string'
@@ -111,22 +117,16 @@ async function publish(extra:Record<string,unknown>={}) {
   return room
 }
 it('preserva a origem HTTPS do túnel e mantém a API administrativa local', async () => {
-  const room = await publish()
-  const url = 'http://play.example.test'+path(room)+'/inspect'
-  const request = (Origin:string) => mf.dispatchFetch(url,{
-    method:'POST', headers:{Origin,'Content-Type':'application/json'},
-    body:JSON.stringify({token:room.token}),
+  const url = origin+'/api/rooms/'+randomUUID()+'/unhandled'
+  const request = (Origin:string) => tunnel.dispatchFetch(url,{
+    method:'POST',headers:{Origin},
   })
-  try {
-    await checked(await request(publicOrigin))
-    expect((await request('http://play.example.test')).status).toBe(403)
-    const response = await mf.dispatchFetch('http://play.example.test/api/admin/usage',{
-      headers:{Authorization:'Bearer '+adminSecret},
-    })
-    expect(response.status).toBe(404)
-  } finally {
-    await checked(await admin(adminPath+'/'+room.id,'DELETE'))
-  }
+  expect(await checked(await request(publicOrigin),404)).toEqual({error:'not_found'})
+  expect((await request(origin)).status).toBe(403)
+  const response = await tunnel.dispatchFetch('http://play.example.test/api/admin/usage',{
+    headers:{Authorization:'Bearer '+adminSecret},
+  })
+  expect(response.status).toBe(404)
 })
 const requestSession = (r:Room,code?:string) => http(path(r)+'/unlock','POST',{token:r.token,code})
 async function unlock(r:Room,code?:string) {
