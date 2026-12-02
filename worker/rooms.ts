@@ -1,12 +1,22 @@
 import { Hono } from 'hono'
 import { getCookie, setCookie } from 'hono/cookie'
-import { active, artworkNames, config, equalSecrets, Fault, isLocal, iso, json, mac, matchesRequestOrigin, now, requireValue, secretPattern, streamOperation, throttle, token, uuid } from './shared'
+import { active, artworkNames, config, equalSecrets, Fault, inviteCodePattern, isLocal, iso, json, mac, matchesRequestOrigin, now, requireValue, secretPattern, streamOperation, throttle, token, uuid } from './shared'
 import type { App, Ctx, Data } from './shared'
 import { objectKey } from './admin'
 import { googleAuthorization, googleCallbackPath, googleConfig, googleIdentity } from './google'
 
 export const rooms = new Hono<App>()
 rooms.get(googleCallbackPath,finishGoogle)
+rooms.post('/resolve',async c=>{
+  requireValue(await matchesRequestOrigin(c),403,'origin_rejected')
+  await throttle(c.env,'resolve:'+await inviteRateScope(c),30,600)
+  const code = normalizeInviteCode((await json(c,1024)).code)
+  requireValue(code,404,'share_unavailable')
+  const share = await c.env.DB.prepare(`SELECT id FROM shares s WHERE invite_code_hash=? AND ${active}`)
+    .bind(await mac(c.env,'invite-code',code)).first<{id:string}>()
+  requireValue(share,404,'share_unavailable')
+  return c.json({id:share.id})
+})
 rooms.use('/:id/*', async (c,next) => {
   requireValue(uuid.test(c.req.param('id')),404,'share_unavailable')
   if (c.req.method!=='GET') {
@@ -33,14 +43,24 @@ function liveShare(share:Pick<Share,'state'|'expires'>|null,detailed=false) {
   const available = share.expires===null || share.expires>now()
   requireValue(available,detailed?410:404,detailed?'share_expired':'share_unavailable')
 }
-async function invitation(c:Ctx,id:string,body:Data,detailed=false):Promise<Share> {
+function inviteRateScope(c:Ctx) {
   const ip = c.req.header('CF-Connecting-IP') || 'local'
-  await throttle(c.env,'ip:'+await mac(c.env,'rate:'+new Date().toISOString().slice(0,10),ip),120,600)
+  return mac(c.env,'rate:'+new Date().toISOString().slice(0,10),ip)
+}
+function normalizeInviteCode(value:unknown) {
+  if (typeof value!=='string' || value.length>64) return null
+  const code = value.toUpperCase().replace(/[\s-]/g,'')
+  return inviteCodePattern.test(code) ? code : null
+}
+async function invitation(c:Ctx,id:string,body:Data,detailed=false):Promise<Share> {
+  await throttle(c.env,'ip:'+await inviteRateScope(c),120,600)
   const supplied = body.token
-  requireValue(typeof supplied==='string' && secretPattern.test(supplied),404,'share_unavailable')
-  const hash = await mac(c.env,'invite:'+id,supplied)
-  const share = await c.env.DB.prepare('SELECT * FROM shares WHERE id=? AND token_hash=?')
-    .bind(id,hash).first<Share>()
+  const link = typeof supplied==='string' && secretPattern.test(supplied) ? supplied : null
+  const credential = link ?? normalizeInviteCode(supplied)
+  requireValue(credential,404,'share_unavailable')
+  const hash = await mac(c.env,link ? 'invite:'+id : 'invite-code',credential)
+  const column = link ? 'token_hash' : 'invite_code_hash'
+  const share = await c.env.DB.prepare(`SELECT * FROM shares WHERE id=? AND ${column}=?`).bind(id,hash).first<Share>()
   requireValue(share,404,'share_unavailable')
   liveShare(share,detailed)
   return share

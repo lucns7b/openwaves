@@ -1,3 +1,4 @@
+import base64
 import contextlib
 import datetime as dt
 import hashlib
@@ -134,6 +135,11 @@ class Store:
 
     def token(self, share_id):
         return hmac.new(self.link_key, share_id.encode("ascii"), hashlib.sha256).hexdigest()
+
+    def invite_code(self, share_id):
+        digest = hmac.digest(self.link_key, ("invite-code:" + share_id).encode("ascii"), "sha256")
+        return base64.b32encode(digest[:10]).decode("ascii").translate(
+            str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ234567", "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"))
 
     @contextlib.contextmanager
     def connect(self, database=None):

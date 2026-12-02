@@ -408,7 +408,7 @@ class Studio:
                 raise Invalid("Já há um compartilhamento sendo publicado. Aguarde.")
             self.publishing = ident
         try:
-            return self.publish_package(data, share, tracks, code)
+            return self.publish_package(share, tracks, code)
         finally:
             with self.lock:
                 self.publishing = None
@@ -417,7 +417,7 @@ class Studio:
         if self.publishing == ident:
             raise Invalid("Aguarde a publicação deste compartilhamento terminar.")
 
-    def publish_package(self, data, share, tracks, code):
+    def publish_package(self, share, tracks, code):
         ident = share["id"]
         root = self.store.home / "packages" / ident
         root.mkdir(parents=True,exist_ok=True,mode=0o700)
@@ -461,7 +461,8 @@ class Studio:
                 path = root / cover["track_id"] / cover["name"]
                 path.write_bytes(cover["image"])
                 files.append((cover["track_id"],path,hashlib.sha256(cover["image"]).hexdigest()))
-        request = dict(id=ident,token=self.store.token(ident),recipient=share["recipient"],mode=share["mode"],
+        request = dict(id=ident,token=self.store.token(ident),inviteCode=self.store.invite_code(ident),
+            recipient=share["recipient"],mode=share["mode"],
             expiresAt=share["expires_at"],maxPlays=share["max_plays"],maxSessions=share["max_sessions"],
             sessionMinutes=share["session_minutes"],allowSeek=bool(share["allow_seek"]),tracks=metadata)
         if share["mode"] in {"email", "google"}:
@@ -474,7 +475,7 @@ class Studio:
             db.execute("UPDATE shares SET status='active' WHERE id=?", (ident,))
             self.store.log(db, "Compartilhamento publicado", ident)
         shutil.rmtree(root, ignore_errors=True)
-        return self.link(data)
+        return self.invite_credentials(ident, request["token"], request["inviteCode"])
 
     def upload_package(self, call, ident, request, files):
         call("POST","shares",request)
@@ -504,7 +505,16 @@ class Studio:
         share = self._share(field(data,"id"))
         if share["status"] != "active":
             raise Invalid("O link está disponível após a publicação.")
-        return {"url": self.cloud.listener + "/listen/" + share["id"] + "#" + self.store.token(share["id"])}
+        ident = share["id"]
+        token, code = self.store.token(ident), self.store.invite_code(ident)
+        try:
+            result = self.cloud.call("POST", f"shares/{ident}/invite-code", {"token": token, "inviteCode": code})
+        except Offline:
+            result = {}
+        return self.invite_credentials(ident, token, code if result.get("registered") is True else None)
+
+    def invite_credentials(self, ident, token, code):
+        return {"url": self.cloud.listener + "/listen/" + ident + "#" + token, "inviteCode": code}
 
     def revoke(self, data):
         with self.lock, self.store.connect() as db:

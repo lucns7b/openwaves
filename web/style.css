@@ -253,7 +253,6 @@ p, h1, h2, figure, dl, ol { margin: 0; }
 }
 
 .gate h1 { font-size: clamp(32px, 4vw, 52px); }
-.heading-dot { color: var(--muted); }
 .gate .eyebrow { margin-bottom: var(--space-2); }
 
 .gate-intro,

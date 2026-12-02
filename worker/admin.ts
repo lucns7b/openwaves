@@ -1,5 +1,5 @@
 import { Hono } from 'hono'
-import { artworkNames, bounded, brandingKey, budgets, cleanup, digest, equalSecrets, Fault, hasPublicHost, integer, isLocal, isWebp, iso, json, mac, maxArtwork, now, operation, plain, requireValue, secretPattern, str, token, uuid } from './shared'
+import { artworkNames, bounded, brandingKey, budgets, cleanup, digest, equalSecrets, Fault, hasPublicHost, integer, inviteCodePattern, isLocal, isWebp, iso, json, mac, maxArtwork, now, operation, plain, requireValue, secretPattern, str, token, uuid } from './shared'
 import type { App, Ctx } from './shared'
 
 export const admin = new Hono<App>()
@@ -22,6 +22,30 @@ function trackSpec(raw: unknown) {
   return { id, title:str(t.title,200), version:str(t.version,80), description:str(t.description ?? '',2000,0),
     duration:t.duration, peaks:t.peaks, watermark, segments:integer(t.segments,1,20000) }
 }
+async function inviteCodeHash(c:Ctx,value:unknown) {
+  const code = str(value,16,16)
+  requireValue(inviteCodePattern.test(code))
+  return mac(c.env,'invite-code',code)
+}
+async function registerInviteCode(c:Ctx,id:string,tokenHash:string,codeHash:string) {
+  const db = c.env.DB
+  const result = await db.prepare(`UPDATE shares SET invite_code_hash=? WHERE id=? AND token_hash=?
+    AND state IN ('draft','active') AND invite_code_hash IS NULL
+    AND NOT EXISTS(SELECT 1 FROM shares WHERE invite_code_hash=?)`)
+    .bind(codeHash,id,tokenHash,codeHash).run()
+  if (!result.meta.changes) {
+    requireValue(await db.prepare(`SELECT 1 FROM shares WHERE id=? AND token_hash=? AND invite_code_hash=?
+      AND state IN ('draft','active')`).bind(id,tokenHash,codeHash).first(),409,'share_conflict')
+  }
+}
+admin.post('/shares/:id/invite-code',async c => {
+  const id = c.req.param('id')
+  const body = await json(c)
+  const invite = str(body.token,64,64)
+  requireValue(uuid.test(id) && secretPattern.test(invite))
+  await registerInviteCode(c,id,await mac(c.env,'invite:'+id,invite),await inviteCodeHash(c,body.inviteCode))
+  return c.json({registered:true})
+})
 admin.post('/shares',async c => {
   const b = await json(c,512*1024)
   const id = str(b.id,36)
@@ -47,30 +71,35 @@ admin.post('/shares',async c => {
   const tracks = b.tracks.map(trackSpec)
   requireValue(new Set(tracks.map(t=>t.id)).size===tracks.length && new Set(tracks.map(t=>t.watermark)).size===tracks.length)
   const tokenHash = await mac(c.env,'invite:'+id,invite)
+  const lookupHash = b.inviteCode == null ? null : await inviteCodeHash(c,b.inviteCode)
   const spec = await mac(c.env,'spec',JSON.stringify([id,recipient,mode,email,codeHash,tokenHash,expires,maxPlays,maxSessions,minutes,seek,tracks]))
   const db = c.env.DB
-  const existing = () => db.prepare('SELECT spec_hash,state FROM shares WHERE id=?').bind(id).first<{spec_hash:string,state:string}>()
+  const existing = () => db.prepare('SELECT spec_hash,state,invite_code_hash FROM shares WHERE id=?').bind(id)
+    .first<{spec_hash:string,state:string,invite_code_hash:string|null}>()
   const old = await existing()
   if (old) {
     requireValue(old.spec_hash===spec && ['draft','active'].includes(old.state),409,'share_conflict')
+    if (lookupHash && old.invite_code_hash!==lookupHash) await registerInviteCode(c,id,tokenHash,lookupHash)
     return c.json({id,token:invite})
   }
   const {storageLimit,operationLimit,month} = budgets(c.env)
-  const insert = db.prepare(`INSERT INTO shares(id,recipient,mode,email,code_hash,token_hash,spec_hash,created,expires,max_plays,max_sessions,session_minutes,allow_seek)
-    SELECT ?,?,?,?,?,?,?,unixepoch(),?,?,?,?,? WHERE (SELECT bytes FROM storage_usage WHERE id=1) < ?
+  const insert = db.prepare(`INSERT INTO shares(id,recipient,mode,email,code_hash,token_hash,invite_code_hash,spec_hash,created,expires,max_plays,max_sessions,session_minutes,allow_seek)
+    SELECT ?,?,?,?,?,?,?,?,unixepoch(),?,?,?,?,? WHERE (SELECT bytes FROM storage_usage WHERE id=1) < ?
     AND COALESCE((SELECT count FROM operations WHERE month=?),0) < ? ON CONFLICT(id) DO NOTHING`)
-    .bind(id,recipient,mode,email,codeHash,tokenHash,spec,expires,maxPlays,maxSessions,minutes,Number(seek),storageLimit,month,operationLimit)
+    .bind(id,recipient,mode,email,codeHash,tokenHash,lookupHash,spec,expires,maxPlays,maxSessions,minutes,Number(seek),storageLimit,month,operationLimit)
   try {
     await db.batch([insert,...tracks.map((t,i)=>db.prepare(`INSERT INTO tracks(share_id,id,position,title,version,description,duration,peaks,watermark,segments)
       SELECT ?,?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM shares WHERE id=? AND spec_hash=? AND state='draft')
       ON CONFLICT(share_id,id) DO NOTHING`).bind(id,t.id,i,t.title,t.version,t.description,t.duration,JSON.stringify(t.peaks),t.watermark,t.segments,id,spec))])
   } catch (e) {
+    if (String(e).includes('shares.invite_code_hash')) throw new Fault(409,'share_conflict')
     if (String(e).includes('UNIQUE constraint')) throw new Fault(409,'watermark_conflict')
     throw e
   }
   const created = await existing()
   requireValue(created,503,'publication_budget_reached')
   requireValue(created.spec_hash===spec,409,'share_conflict')
+  if (lookupHash && created.invite_code_hash!==lookupHash) await registerInviteCode(c,id,tokenHash,lookupHash)
   return c.json({id,token:invite},201)
 })
 

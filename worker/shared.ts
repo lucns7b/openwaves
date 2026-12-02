@@ -27,6 +27,7 @@ export const now = () => Math.floor(Date.now() / 1000)
 export const iso = (seconds: number) => new Date(seconds * 1000).toISOString()
 export const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 export const secretPattern = /^[0-9a-f]{64}$/
+export const inviteCodePattern = /^[2-9A-HJ-NP-Z]{16}$/
 export const active = "s.state='active' AND (s.expires IS NULL OR s.expires>unixepoch())"
 export const artworkNames = new Set(['cover.webp','playlist.webp'])
 export const brandingKey = 'branding/cover.webp'

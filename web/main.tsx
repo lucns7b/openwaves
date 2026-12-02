@@ -53,7 +53,7 @@ function clearInvitation() {
 const formatDate = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'medium', timeStyle: 'short' })
 const gateTitles: Record<Mode, string> = {
   link: 'Abrir convite',
-  code: 'Entrar na sala',
+  code: 'Confirmar acesso',
   email: 'Verificação por e-mail',
   google: 'Entrar com Google',
 }
@@ -187,7 +187,7 @@ function App() {
         return
       }
       try { sessionStorage.setItem(tokenKey, JSON.stringify({ token: invitation, expires: Date.now() + 10 * 60_000 })) }
-      catch { /* The original link allows a new attempt if storage is unavailable. */ }
+      catch { /* The invitation can be entered again if storage is unavailable. */ }
       location.assign(destination.href)
       return
     } catch (error) { setError(errorNotice(error)) }
@@ -204,14 +204,33 @@ function App() {
     finally { setBusy(false) }
   }
 
-  function open(event: FormEvent) {
+  async function open(event: FormEvent) {
     event.preventDefault()
+    const value = address.trim()
     try {
-      const url = new URL(address.trim())
+      const url = new URL(value)
       const localAlias = studioUrl && loopback(url.hostname) && url.port === location.port && url.protocol === location.protocol
-      if ((!localAlias && url.origin !== location.origin) || !route.test(url.pathname) || !url.hash) throw Error()
+      if ((!localAlias && url.origin !== location.origin) || !route.test(url.pathname) || !url.hash) {
+        setError(accessNotice('invalid_invite'))
+        return
+      }
       location.assign(url.pathname + url.search + url.hash)
-    } catch { setError(accessNotice('invalid_link')) }
+      return
+    } catch { /* Plain-text invitation codes are resolved below. */ }
+    const inviteCode = value.replace(/[\s-]/g, '').toUpperCase()
+    if (!/^[2-9A-HJ-NP-Z]{16}$/.test(inviteCode)) {
+      setError(accessNotice('invalid_invite'))
+      return
+    }
+    setBusy(true)
+    setError(null)
+    try {
+      const result = await api<{ id: string }>('/api/rooms/resolve', { code: inviteCode })
+      const destination = '/listen/' + result.id
+      if (!route.test(destination)) throw new ApiError(404, 'share_unavailable')
+      history.pushState({ openwavesInvite: { id: result.id, token: inviteCode, expires: Date.now() + 15 * 60_000 } }, '', destination)
+      location.reload()
+    } catch (error) { setError(errorNotice(error)); setBusy(false) }
   }
 
   function recordGrant(trackId: string, grantId: string, remaining: number | null) {
@@ -241,7 +260,7 @@ function App() {
             onNavigate={(action) => { selectionFocus.current = action; setSelected(selected + (action === 'next' ? 1 : -1)) }}
             onGrant={recordGrant}/> :
             <section className="gate">
-              <h1>Sala de escuta<span className="heading-dot">.</span></h1>
+              <h1>Compartilhamento privado</h1>
               <p>Nenhuma faixa está disponível neste convite.</p>
             </section>}
           {room.tracks.length > 1 && <section className="tracks" aria-labelledby="tracks-heading">
@@ -258,15 +277,15 @@ function App() {
           </section>}
           {error && <Notice notice={error}/>}
         </> : <section className="gate" aria-labelledby="room-heading">
-          <h1 id="room-heading">{info ? gateTitles[info.mode] : id ? 'Convite' : 'Sala de escuta'}</h1>
+          <h1 id="room-heading">{info ? gateTitles[info.mode] : id ? 'Convite' : 'Compartilhamento privado'}</h1>
           {!id ? <form className="invite-form" onSubmit={open} noValidate>
-            <label htmlFor="invite">Link do convite</label>
+            <label htmlFor="invite">Link ou código do convite</label>
             <div className="inputbox">
               <Icon name="link" size={16}/>
-              <input id="invite" type="url" autoCapitalize="none" autoComplete="off" spellCheck={false}
-                placeholder="Cole o link que recebeu" value={address} onChange={(event) => setAddress(event.target.value)} required/>
+              <input id="invite" type="text" autoCapitalize="none" autoComplete="off" spellCheck={false}
+                value={address} onChange={(event) => setAddress(event.target.value)} required maxLength={2048} disabled={busy}/>
             </div>
-            <button className="primary" type="submit">Abrir convite <Icon name="arrow" size={16}/></button>
+            <button className="primary" type="submit" disabled={busy}>{busy ? 'Abrindo…' : 'Abrir convite'} <Icon name="arrow" size={16}/></button>
           </form> : info ? <div className="gate-method">
             {info.mode === 'email' && sent && <p role="status">Código enviado. Ele vale por 10 minutos.</p>}
             {info.mode === 'google' && <p>Use a conta do e-mail que recebeu o convite.</p>}
@@ -276,14 +295,14 @@ function App() {
               {busy ? 'Enviando…' : 'Enviar código'} <Icon name="arrow" size={16}/>
             </button> : <form onSubmit={unlock}>
               {info.mode !== 'link' && <>
-                <label htmlFor="code">Código de acesso</label>
+                <label htmlFor="code">{info.mode === 'code' ? 'Código fixo' : 'Código do e-mail'}</label>
                 <input id="code" type={info.mode === 'code' ? 'password' : 'text'} autoComplete="one-time-code"
                   inputMode={info.mode === 'email' ? 'numeric' : undefined}
                   required maxLength={info.mode === 'email' ? 8 : 128}
                   value={code} onChange={(event) => setCode(event.target.value)}/>
               </>}
               <div className="gate-actions">
-                <button className="primary" disabled={busy}>{busy ? 'Confirmando…' : info.mode === 'link' ? 'Entrar na sala' : 'Confirmar código'} <Icon name="arrow" size={16}/></button>
+                <button className="primary" disabled={busy}>{busy ? 'Confirmando…' : info.mode === 'link' ? 'Entrar' : 'Confirmar código'} <Icon name="arrow" size={16}/></button>
                 {info.mode === 'email' && <button type="button" className="text-button" onClick={email} disabled={busy}>Reenviar código</button>}
               </div>
             </form>}

@@ -160,7 +160,7 @@ function enhanceSelects(scope){
     });
   }
 }
-const modeName = x => ({link:"Link individual",code:"Link e código",email:"Código por e-mail",google:"Entrar com Google"}[x]||x);
+const modeName = x => ({link:"Convite individual",code:"Convite com código fixo",email:"Código por e-mail",google:"Entrar com Google"}[x]||x);
 const statusName = x => ({draft:"Rascunho",active:"Publicado",revoked:"Revogado",deleting:"Exclusão pendente"}[x]||x);
 const dt = x => x ? new Date(typeof x==="number" && x<100000000000 ? x*1000 : x).toLocaleString("pt-BR",{dateStyle:"short",timeStyle:"short"}) : "Sem expiração";
 const duration = n => Math.floor(n/60)+":"+String(Math.floor(n%60)).padStart(2,"0");
@@ -565,7 +565,7 @@ function librarySelectionActions(){
 function shares(){
   const page=listPage("shares",state.shares);
   return heading("Recupere links publicados ou crie um convite para enviar.",button("new-share","+ Criar convite","","primary"))+
-    deletionBar("shares",state.shares.length>0)+page.items.map(s=>row(s.recipient,[modeName(s.mode),statusName(s.status),s.max_plays?s.max_plays+" reproduções":"Reproduções ilimitadas",dt(s.expires_at)].join(" · "),(s.status==="active"?button("link","Recuperar link",s.id,"primary"):"")+button("share-detail","Gerenciar",s.id)+deleteControls("shares",s.id,s.recipient),1,["share-detail",s.id])).join("")+page.controls+
+    deletionBar("shares",state.shares.length>0)+page.items.map(s=>row(s.recipient,[modeName(s.mode),statusName(s.status),s.max_plays?s.max_plays+" reproduções":"Reproduções ilimitadas",dt(s.expires_at)].join(" · "),(s.status==="active"?button("link","Recuperar convite",s.id,"primary"):"")+button("share-detail","Gerenciar",s.id)+deleteControls("shares",s.id,s.recipient),1,["share-detail",s.id])).join("")+page.controls+
     (state.shares.length?"":empty(1,"Nenhum compartilhamento","Escolha um destinatário e as versões que ele poderá ouvir."));
 }
 function recipients(){
@@ -1002,12 +1002,12 @@ function playlistForm(id,importedDemo=""){
 }
 const shareSteps = [["content","Conteúdo"],["recipient","Destinatário"],["access","Acesso"],["review","Revisão"]];
 const shareMethods = {
-  link: "Quem tiver o link individual pode entrar sem verificação de identidade.",
-  code: "A pessoa precisa do link e de um código fixo que você fornece.",
-  email: "A sala envia um código temporário ao e-mail autorizado.",
+  link: "Quem tiver o link ou o código do convite pode entrar.",
+  code: "A pessoa abre o convite e confirma com um código fixo que você fornece.",
+  email: "A confirmação exige um código temporário enviado ao e-mail autorizado.",
   google: "A pessoa entra com a conta Google vinculada ao e-mail autorizado."
 };
-const shareProcessing = "O estúdio está preparando, marcando, validando e enviando as cópias para a sala de escuta.";
+const shareProcessing = "Preparando e publicando o áudio…";
 let shareDraft = null;
 
 function shareBreadcrumb(current){
@@ -1348,26 +1348,31 @@ function shareDetail(id){
     '<div class="share-review"><div><h3>'+statusName(s.status)+'</h3>'+shareTrackList(summary.trackIds)+'</div><div>'+shareFacts(summary)+'</div></div>'+
     '<details class="share-disclosure"><summary>Informações do convite</summary>'+facts([["Criado em",dt(s.created)],["Identificador",s.id]])+'</details>'+
     (s.status==="draft"?forms("publish",'<input type="hidden" name="id" value="'+e(id)+'">'+(s.mode==="code"?shareCode():""),"Marcar, validar e publicar"):"")+
-    '<div class="actions">'+(s.status==="active"?button("link","Exibir link",id,"primary"):"")+
+    '<div class="actions">'+(s.status==="active"?button("link","Ver link e código",id,"primary"):"")+
     rowMenu(s.recipient,(s.status==="active"||s.status==="draft"?button("confirm-revoke","Revogar",id):"")+deleteButton("shares",id))+'</div></div>');
 }
 function showLink(result,summary){
   shareDraft=null;
+  const code=result.inviteCode?.match(/.{4}/g)?.join("-");
   dialog("Convite publicado",'<div class="share-result">'+shareBreadcrumb("Convite publicado")+
-    '<p>Envie o link individual ao destinatário.'+(summary.mode==="code"?" Envie o código fixo por outro canal.":"")+'</p>'+
+    (summary.mode==="code"?'<p>Envie o código fixo por outro canal.</p>':"")+
     '<div class="share-link"><label>Link do convite<input id="share-url" readonly spellcheck="false" value="'+e(result.url)+'"></label>'+
-    button("copy","Copiar link","","primary")+'<a class="share-open-link" href="'+e(result.url)+'" target="_blank" rel="noopener noreferrer">Abrir sala de escuta</a></div><div class="share-copy-feedback" role="status"></div>'+
+    button("copy","Copiar link","share-url","primary")+'</div>'+
+    (code?'<div class="share-link"><label>Código do convite<input id="share-invite-code" readonly spellcheck="false" value="'+e(code)+'"></label>'+button("copy","Copiar código","share-invite-code")+'</div>':
+      '<p>O código está indisponível no momento. Você ainda pode copiar o link.</p>')+
+    '<a class="share-open-link" href="'+e(result.url)+'" target="_blank" rel="noopener noreferrer">Abrir convite</a><div class="share-copy-feedback" role="status"></div>'+
     '<div class="share-review"><div><h3>'+(summary.kind==="playlist"?e(summary.playlistTitle||"Faixas da playlist"):"Faixa")+'</h3>'+shareTrackList(summary.trackIds)+'</div><div>'+shareFacts(summary)+'</div></div></div>');
   modal.querySelector("#share-url").focus({preventScroll:true});
 }
-async function copyShareLink(){
-  const input=modal.querySelector("#share-url"),feedback=modal.querySelector(".share-copy-feedback");
+async function copyInvite(field){
+  const input=modal.querySelector("#"+field),feedback=modal.querySelector(".share-copy-feedback");
+  const label=field==="share-invite-code"?"Código":"Link";
   try{
     await navigator.clipboard.writeText(input.value);
-    feedback.textContent="Link copiado.";
+    feedback.textContent=label+" copiado.";
   }catch{
     input.select();
-    feedback.textContent="O link foi selecionado. Use o comando de copiar do navegador.";
+    feedback.textContent=label+" selecionado. Use o comando de copiar do navegador.";
   }
 }
 function modalBusy(){
@@ -1543,7 +1548,7 @@ document.addEventListener("click",async event=>{
     }
     else if(act==="move-up"){const row=el.parentElement;if(row.previousElementSibling)row.parentElement.insertBefore(row,row.previousElementSibling);}
     else if(act==="link")showLink(await api("link",{id}),savedShareSummary(at("shares",id)));
-    else if(act==="copy")await copyShareLink();
+    else if(act==="copy")await copyInvite(id);
     else if(act==="logout"){await api("logout",{});resetSelectionMode();selectHistory("");state=null;report=null;csrf="";login();}
     else if(act==="archive"){await api("demo",{id,action:"archive"});modal.close();await refresh(["demos","history"]);}
     else if(act==="confirm-revoke"){

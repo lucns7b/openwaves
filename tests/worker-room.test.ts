@@ -73,6 +73,8 @@ beforeAll(async()=>{
   await db.batch(upgrade.split(/;(?:\r?\n)+(?=ALTER |CREATE |DROP |INSERT )/).map(statement=>db.prepare(statement)))
   const streamLimits = (await readFile('migrations/0005_stream_operation_limits.sql','utf8')).trim()
   await db.batch(streamLimits.split(/;\s*(?=CREATE )/).map(statement=>db.prepare(statement)))
+  const codes = (await readFile('migrations/0006_invite_codes.sql','utf8')).trim()
+  await db.batch(codes.split(/;\s*(?=CREATE )/).map(statement=>db.prepare(statement)))
 })
 afterAll(async()=>{ await Promise.all([mf?.dispose(),tunnel?.dispose()]) })
 const adminPath = '/api/admin/shares'
@@ -118,6 +120,40 @@ async function publish(extra:Record<string,unknown>={}) {
   await checked(await admin(adminPath+'/'+room.id+'/publish','POST',{}))
   return room
 }
+it('resolves a published invitation code while preserving verification and revocation', async () => {
+  const inviteCode = '7MKJ82DFPXGW4NRQ'
+  const room = await publish({mode:'email',email:'guest@example.test',inviteCode})
+  const resolve = (code:string) => http('/api/rooms/resolve','POST',{code})
+  expect(await checked(await resolve('7mkj-82df-pxgw-4nrq'))).toEqual({id:room.id})
+  expect((await checked(await http(path(room)+'/inspect','POST',{token:inviteCode}))).mode).toBe('email')
+  await checked(await http(path(room)+'/unlock','POST',{token:inviteCode,code:inviteCode}),403)
+  await checked(await http(path(room)),401)
+  await checked(await admin(adminPath+'/'+room.id+'/revoke','POST',{}))
+  expect(await checked(await resolve(inviteCode),404)).toEqual({error:'share_unavailable'})
+  await checked(await admin(adminPath+'/'+room.id,'DELETE'))
+})
+it('adds a code to an existing invite without replacing its link and rejects expired invites', async () => {
+  const room = await publish()
+  const inviteCode = '2CGT6MHFVYWK3AQS'
+  const register = adminPath+'/'+room.id+'/invite-code'
+  const credentials = {token:room.token,inviteCode}
+  await checked(await admin(register,'POST',{...credentials,token:'0'.repeat(64)}),409)
+  expect(await checked(await admin(register,'POST',credentials))).toEqual({registered:true})
+  await checked(await admin(register,'POST',credentials))
+  await checked(await http(path(room)+'/inspect','POST',{token:room.token}))
+  expect(await checked(await http('/api/rooms/resolve','POST',{code:inviteCode}))).toEqual({id:room.id})
+  await db.prepare('UPDATE shares SET expires=unixepoch()-1 WHERE id=?').bind(room.id).run()
+  expect(await checked(await http('/api/rooms/resolve','POST',{code:inviteCode}),404)).toEqual({error:'share_unavailable'})
+  await checked(await admin(adminPath+'/'+room.id,'DELETE'))
+})
+it('limits repeated code lookups and rejects cross-origin submissions', async () => {
+  const resolve = '/api/rooms/resolve'
+  const payload = {code:'A'.repeat(16)}
+  await checked(await http(resolve,'POST',payload,{Origin:'https://other.example.test'}),403)
+  const headers = {'CF-Connecting-IP':'192.0.2.10'}
+  for (let i=0; i<30; i++) await checked(await http(resolve,'POST',payload,headers),404)
+  await checked(await http(resolve,'POST',payload,headers),429)
+})
 it('preserva a origem HTTPS do túnel e mantém a API administrativa local', async () => {
   const url = origin+'/api/rooms/'+randomUUID()+'/unhandled'
   const request = (proof?:string) => tunnel.dispatchFetch(url,{

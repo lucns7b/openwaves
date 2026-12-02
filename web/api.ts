@@ -41,16 +41,16 @@ export interface AccessNotice {
 
 const notices: Readonly<Partial<Record<string, AccessNotice>>> = {
   link_required: {
-    title: 'Abra o link completo',
-    detail: 'Use o link que a SUNSE7 enviou para você.',
+    title: 'Abra seu convite',
+    detail: 'Volte para usar o link ou código que você recebeu.',
   },
-  invalid_link: {
-    title: 'Confira o link',
-    detail: 'Cole o link completo de um convite da SUNSE7.',
+  invalid_invite: {
+    title: 'Confira o convite',
+    detail: 'Cole o link completo ou digite o código de 16 caracteres.',
   },
   share_unavailable: {
     title: 'Convite indisponível',
-    detail: 'Confira se o link está completo ou peça um novo convite à SUNSE7.',
+    detail: 'Confira o link ou código, ou peça um novo convite.',
   },
   share_expired: {
     title: 'Convite expirado',
@@ -62,11 +62,11 @@ const notices: Readonly<Partial<Record<string, AccessNotice>>> = {
   },
   session_required: {
     title: 'Acesso necessário',
-    detail: 'Reabra o link original para confirmar seu acesso.',
+    detail: 'Use seu link ou código de convite para confirmar o acesso.',
   },
   session_expired: {
     title: 'Sessão encerrada',
-    detail: 'Reabra o link original para entrar novamente, se o convite ainda estiver válido.',
+    detail: 'Use seu link ou código para entrar novamente se o convite ainda estiver válido.',
   },
   session_unavailable: {
     title: 'Convite em uso',
@@ -118,7 +118,7 @@ const notices: Readonly<Partial<Record<string, AccessNotice>>> = {
   },
   google_invalid: {
     title: 'A verificação com Google terminou',
-    detail: 'Reabra o convite original para tentar novamente.',
+    detail: 'Abra o convite pelo link ou código para tentar novamente.',
   },
   google_unavailable: {
     title: 'Não foi possível verificar sua conta Google',
