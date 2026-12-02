@@ -9,13 +9,10 @@ import { GoogleIcon, Icon } from './Icon'
 import { Player } from './Player'
 import './style.css'
 
-const route = /^\/listen\/([a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12})\/?$/i
+const route = /^\/listen\/((?=[a-z0-9-]{8,71}\/?$)[a-z0-9]+(?:-[a-z0-9]+)*-[0-9a-f]{6}|[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12})\/?$/i
 const id = location.pathname.match(route)?.[1]
 const path = '/api/rooms/' + id
 const loopback = (hostname: string) => ['localhost', '127.0.0.1', '[::1]'].includes(hostname)
-const studioPort = location.port === '18787' ? '18765' : '8765'
-const studioUrl = loopback(location.hostname) &&
-  ['8787', '18787', '5173'].includes(location.port) ? 'http://localhost:' + studioPort + '/' : null
 const tokenKey = 'openwaves:google:' + id
 const googleResult = new URLSearchParams(location.search).get('auth')
 const googleReasons = new Set([
@@ -209,7 +206,7 @@ function App() {
     const value = address.trim()
     try {
       const url = new URL(value)
-      const localAlias = studioUrl && loopback(url.hostname) && url.port === location.port && url.protocol === location.protocol
+      const localAlias = loopback(location.hostname) && loopback(url.hostname) && url.port === location.port && url.protocol === location.protocol
       if ((!localAlias && url.origin !== location.origin) || !route.test(url.pathname) || !url.hash) {
         setError(accessNotice('invalid_invite'))
         return
@@ -244,7 +241,6 @@ function App() {
     <header className="site-header">
       <div className="brand">{brand.artist}</div>
       <div className="header-actions">
-        {studioUrl && <a className="text-button" href={studioUrl}>Voltar ao Estúdio</a>}
         {room ? <button className="text-button" onClick={logout} disabled={busy}><Icon name="exit" size={15}/> Sair</button>
           : id && <a className="text-button" href="/">Voltar</a>}
       </div>
@@ -312,8 +308,7 @@ function App() {
             <button type="button" className="primary" onClick={enter}>Tentar novamente <Icon name="retry" size={16}/></button>
           </div>}
           {!busy && (!info || error) && <div className="invite-help">
-            {studioUrl ? <a className="text-button" href={studioUrl + '#convites'}>Encontrar um convite no Estúdio <Icon name="arrow" size={15}/></a>
-              : <p>Sem o link? Peça a quem enviou o convite que o reenvie.</p>}
+            <p>Sem o convite? Peça o link ou o código a quem enviou.</p>
           </div>}
         </section>}
       </div>

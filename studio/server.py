@@ -5,6 +5,7 @@ import hmac
 from http.cookies import SimpleCookie, CookieError
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 import re
 from pathlib import Path
 import secrets
@@ -37,6 +38,17 @@ class LocalServer(ThreadingHTTPServer):
     def __init__(self, address, studio):
         super().__init__(address, Handler)
         self.studio = studio
+        self.access_origin = os.environ.get("OPENWAVES_STUDIO_ORIGIN", "")
+        self.access_host = urlsplit(self.access_origin).netloc
+        self.access_proof = ""
+        proof_file = os.environ.get("OPENWAVES_STUDIO_PROOF_FILE")
+        if self.access_host and proof_file:
+            try:
+                proof = Path(proof_file).read_text(encoding="ascii").strip()
+                if re.fullmatch(r"[a-f0-9]{64}", proof):
+                    self.access_proof = proof
+            except (OSError, UnicodeError):
+                pass
         self.sessions_database = studio.store.home / "sessions.sqlite3"
         with studio.store.connect(self.sessions_database) as db:
             db.execute("""CREATE TABLE IF NOT EXISTS sessions (
@@ -92,6 +104,16 @@ class Handler(BaseHTTPRequestHandler):
 
     def check_host(self,write=False):
         host = self.headers.get("Host","").lower()
+        self.access_csrf = None
+        if host and host == self.server.access_host:
+            proof = self.headers.get("X-OpenWaves-Studio-Proof", "").encode()
+            csrf = self.headers.get("X-OpenWaves-Studio-CSRF", "")
+            if (not self.server.access_proof or not hmac.compare_digest(proof, self.server.access_proof.encode())
+                    or not re.fullmatch(r"[a-f0-9]{64}", csrf)
+                    or (write and self.headers.get("Origin") != self.server.access_origin)):
+                raise RequestError(403,"Origem do estúdio inválida.")
+            self.access_csrf = csrf
+            return
         port = self.server.server_port
         allowed = {f"{h}:{port}" for h in ("localhost","127.0.0.1","[::1]")}
         if port == 80:
@@ -115,14 +137,15 @@ class Handler(BaseHTTPRequestHandler):
         return self.server.studio.store.connect(self.server.sessions_database)
 
     def session(self,write=False):
-        key = self.key()
-        session = None
-        if key is not None:
-            with self.session_db() as db:
-                session = db.execute("SELECT csrf FROM sessions WHERE token=? AND expires>?", (key, int(time.time()))).fetchone()
-        if not session:
+        csrf = self.access_csrf
+        if csrf is None:
+            key = self.key()
+            if key is not None:
+                with self.session_db() as db:
+                    session = db.execute("SELECT csrf FROM sessions WHERE token=? AND expires>?", (key, int(time.time()))).fetchone()
+                    csrf = session["csrf"] if session else None
+        if csrf is None:
             raise RequestError(401,"Entre no estúdio para continuar.")
-        csrf = session["csrf"]
         if write and not hmac.compare_digest(self.headers.get("X-Studio-CSRF","").encode(),csrf.encode()):
             raise RequestError(403,"Atualize a página para renovar a proteção da sessão.")
         return csrf
@@ -255,6 +278,8 @@ class Handler(BaseHTTPRequestHandler):
                 nonce = secrets.token_urlsafe(24) if path == "/" else None
                 if nonce:
                     content = content.replace(b"__WAVE_STYLE_NONCE__",nonce.encode("ascii"))
+                    if self.access_csrf:
+                        content = content.replace(b'<html lang="pt-BR">', b'<html lang="pt-BR" data-auth="access">', 1)
                 if mime.startswith("text/html"):
                     self.reply(200,content,mime,style_nonce=nonce)
                 else:
@@ -291,10 +316,15 @@ class Handler(BaseHTTPRequestHandler):
                 return
             raise RequestError(404,"Página desconhecida.")
         if path == "/api/login":
+            if self.access_csrf:
+                raise RequestError(404,"Operação desconhecida.")
             self.login()
             return
         self.session(True)
         if path == "/api/logout":
+            if self.access_csrf:
+                self.reply(200,{"logout":"/cdn-cgi/access/logout"})
+                return
             with self.session_db() as db:
                 db.execute("DELETE FROM sessions WHERE token=?", (self.key(),))
             self.reply(200,{},cookie=COOKIE_NAME + "=" + COOKIE_FLAGS + "; Max-Age=0")

@@ -1,6 +1,7 @@
 import { transportPaths } from "./player-shared.mjs";
 
 const root = document.querySelector("#root");
+const accessAuth = document.documentElement.dataset.auth === "access";
 const modal = document.querySelector("#dialog");
 const deleteDialog = document.querySelector("#delete-dialog");
 const listen = document.querySelector("#listen");
@@ -404,12 +405,17 @@ const versions = id => catalogIndex(state.versions,"demo_id").get(id)||[];
 async function api(path,data,headers={},file=null){
   const config = {method:data!==undefined||file?"POST":"GET",cache:"no-store",credentials:"same-origin",
     headers:{"X-Studio-CSRF":csrf,...headers}};
+  if(accessAuth)config.headers["X-Requested-With"]="XMLHttpRequest";
   if(file){config.body=file;config.headers["Content-Type"]="application/octet-stream";}
   else if(data!==undefined){config.body=JSON.stringify(data);config.headers["Content-Type"]="application/json";}
   const res = await fetch("/api/"+path,config);
-  const value = await res.json();
+  if(accessAuth && res.status===401)location.reload();
+  const value = await res.json().catch(error=>{
+    if(!accessAuth || res.ok)throw error;
+    return {};
+  });
   if(!res.ok){
-    if(res.status===401 && path!=="login") {state=null;csrf="";if(modal.open)modal.close();login();}
+    if(!accessAuth && res.status===401 && path!=="login") {state=null;csrf="";if(modal.open)modal.close();login();}
     throw new Error(value.error || "Falha ao concluir a operação.");
   }
   return value;
@@ -491,15 +497,14 @@ function navigation(mobile=false){
     ).join("")+'</div>';
   }
   return '<div class="nav-head">'+brand+(mobile?button("hide-menu","Fechar"):"")+'</div>'+
-    '<div class="workspace"><img src="/sunse7-icon.svg" alt=""><div><small>Estúdio local</small><strong>'+e(state.settings.brand)+'</strong></div></div>'+
+    '<div class="workspace"><img src="/sunse7-icon.svg" alt=""><div><strong>'+e(state.settings.brand)+'</strong></div></div>'+
     '<nav aria-label="Painel">'+group("Biblioteca",[0,1,2])+group("Administração",[3,4,5])+'</nav>'+
     '<div class="sidefoot"><a href="/design-system" rel="noopener" target="_blank">Componentes</a>'+button("logout","Sair do estúdio")+'</div>';
 }
 function draw(){
   const content=[library,shares,recipients,accessHistoryView,forensics,settings][panel]();
-  const activeCount=String(state.demos.filter(d=>!d.archived).length).padStart(2,"0");
   root.innerHTML='<div class="layout"><aside class="sidebar">'+navigation()+'</aside>'+
-    '<main><header class="top"><button class="menu-trigger" data-act="show-menu" aria-controls="navigation" aria-haspopup="dialog"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"/></svg>Menu</button><span class="crumb">Estúdio <span aria-hidden="true">/</span> <b>'+panels[panel]+'</b></span><span class="top-meta">Acervo privado · '+activeCount+' demos</span></header><section class="page">'+content+'</section></main></div>';
+    '<main><header class="top"><button class="menu-trigger" data-act="show-menu" aria-controls="navigation" aria-haspopup="dialog"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"/></svg>Menu</button><span class="crumb">Estúdio <span aria-hidden="true">/</span> <b>'+panels[panel]+'</b></span></header><section class="page">'+content+'</section></main></div>';
   enhanceSelects(root);
   refreshSelectionBars(root);
 }
@@ -590,8 +595,14 @@ function recipientDetail(id,updateRoute=true){
       '<p>Nenhum convite foi criado para esta pessoa.</p>')+'</section>');
 }
 function remoteRows(events,editable=false){
-  const labels={session_opened:"Entrada na sala",play:"Reprodução iniciada",replay:"Nova reprodução"};
-  return events.map(i=>row(labels[i.kind]||i.kind,dt(i.at)+(i.trackId?" · "+(at("versions",i.trackId)?.label||i.trackId):""),editable?deleteControls("events",i.id,(labels[i.kind]||i.kind)+" de "+dt(i.at)):"")).join("")||'<p class="soft">Nenhum evento registrado.</p>';
+  const labels={session_opened:"Acesso ao convite",play:"Reprodução iniciada",replay:"Nova reprodução"};
+  return events.map(i=>{
+    const label=labels[i.kind]||"Evento de acesso";
+    const version=i.trackId&&at("versions",i.trackId);
+    const track=version&&at("demos",version.demo_id);
+    return row(label,[dt(i.at),track?.title,version?.label].filter(Boolean).join(" · "),
+      editable?deleteControls("events",i.id,label+" de "+dt(i.at)):"");
+  }).join("")||'<p class="soft">Nenhum evento registrado.</p>';
 }
 function accessHistoryView(){
   return heading("Atividade administrativa local e eventos de acesso da distribuição.")+
@@ -600,7 +611,7 @@ function accessHistoryView(){
 }
 function historyResults(){
   if(!selectedHistory)return deletionBar("history",state.history.length>0)+(state.history.map(h=>
-    row(h.action,dt(h.created)+(h.resource?" · "+h.resource:""),deleteControls("history",h.id,h.action+" de "+dt(h.created)))
+    row(h.action,dt(h.created),deleteControls("history",h.id,h.action+" de "+dt(h.created)))
   ).join("")||empty(3,"Histórico vazio","As operações do estúdio aparecem aqui."));
   const error=historyError?'<p class="error" role="alert" tabindex="-1">'+e(historyError)+'</p>':"";
   return deletionBar("events",!!remoteHistory?.events.length)+
@@ -612,14 +623,14 @@ function forensics(){
     forms("investigate",fileInput+'<label class="check"><input type="checkbox" name="speed"> Verificar alterações de velocidade</label><small>Ative esta opção se a gravação parecer acelerada ou mais lenta. A análise pode demorar mais.</small>',"Analisar arquivo");
   if(!report)return out;
   const labels={match:"Correspondência válida",no_mark:"Nenhuma marca detectada",inconclusive:"Resultado inconclusivo"};
-  out+='<section class="section report"><h2>'+labels[report.status]+'</h2>'+facts([["SHA-256",report.sha256],["Identificadores detectados",report.candidates.join(", ")||"Nenhum"]]);
+  out+='<section class="section report"><h2>'+labels[report.status]+'</h2>'+facts([["Marcas detectadas",report.candidates.length]]);
   if(report.status==="inconclusive")out+='<p class="soft">O detector não conseguiu associar o sinal com segurança. Se possível, analise um trecho mais longo ou confira alterações de velocidade.</p>';
   for(const m of report.matches){
-    out+=facts([["Gravação",m.title+" · "+m.label],["Destinatário",m.recipient],["Compartilhamento",m.share_id],["Modalidade",modeName(m.mode)],["Criação",dt(m.created)]])+
+    out+=facts([["Gravação",m.title+" · "+m.label],["Destinatário",m.recipient],["Modalidade",modeName(m.mode)],["Criação",dt(m.created)]])+
       '<details><summary>Histórico de acesso</summary>'+button("manage-history","Gerenciar no histórico",m.share_id)+
       (m.events?remoteRows(m.events):'<p class="soft">Distribuição indisponível.</p>')+'</details>';
   }
-  return out+'<p class="soft">A correspondência identifica a cópia emitida. A autoria do vazamento exige outras evidências.</p><details><summary>Saída do detector</summary><pre>'+e(report.raw)+'</pre></details></section>';
+  return out+'<p class="soft">A correspondência identifica a cópia emitida. A autoria do vazamento exige outras evidências.</p></section>';
 }
 function settings(){
   return heading("Personalize o estúdio e mantenha uma cópia privada dos seus dados.")+
@@ -922,8 +933,8 @@ function versionBrowser(demo,picker=false,query=""){
         button("listen","Ouvir",version.id,"subtle")+deleteControls("versions",version.id,version.label,
           !current?button("set-primary","Tornar principal",version.id,"subtle"):"");
       const info=picker?"":'<details class="version-file" name="version-file"><summary>Informações do arquivo</summary>'+
-        facts([["Importada em",dt(version.created)],["ID da versão",version.id]])+
-        (version.sha256?facts([["SHA-256",version.sha256]]):'<p class="soft" role="status" data-checksum="'+e(version.id)+'"></p>')+'</details>';
+        facts([["Importada em",dt(version.created)]])+button("copy-checksum","Copiar SHA-256",version.id)+
+        '<p class="soft" role="status"></p></details>';
       return '<li data-version-label="'+e(version.label)+'" '+(!versionMatches(version.label,query)?"hidden":"")+
         '><div class="version-row">'+label+'<div class="actions">'+actions+'</div></div>'+info+'</li>';
     }).join("")+'</ul><p class="soft" data-version-empty '+(list.some(version=>versionMatches(version.label,query))?"hidden":"")+
@@ -1346,7 +1357,7 @@ function shareDetail(id){
   const s=at("shares",id), summary=savedShareSummary(s);
   dialog(s.recipient,'<div class="share-detail">'+shareBreadcrumb("Detalhes do convite")+
     '<div class="share-review"><div><h3>'+statusName(s.status)+'</h3>'+shareTrackList(summary.trackIds)+'</div><div>'+shareFacts(summary)+'</div></div>'+
-    '<details class="share-disclosure"><summary>Informações do convite</summary>'+facts([["Criado em",dt(s.created)],["Identificador",s.id]])+'</details>'+
+    '<p class="soft">Criado em '+e(dt(s.created))+'</p>'+
     (s.status==="draft"?forms("publish",'<input type="hidden" name="id" value="'+e(id)+'">'+(s.mode==="code"?shareCode():""),"Marcar, validar e publicar"):"")+
     '<div class="actions">'+(s.status==="active"?button("link","Ver link e código",id,"primary"):"")+
     rowMenu(s.recipient,(s.status==="active"||s.status==="draft"?button("confirm-revoke","Revogar",id):"")+deleteButton("shares",id))+'</div></div>');
@@ -1444,16 +1455,6 @@ function positionRowMenu(menu){
 }
 document.addEventListener("toggle",event=>{
   if(event.target.matches?.(".row-menu[open]"))positionRowMenu(event.target);
-  const pending=event.target.matches?.(".version-file[open]")&&event.target.querySelector("[data-checksum]");
-  if(pending&&!pending.dataset.loading){
-    pending.dataset.loading="true";
-    pending.textContent="Carregando SHA-256…";
-    const version=at("versions",pending.dataset.checksum);
-    api("versions/"+pending.dataset.checksum).then(({sha256})=>{
-      if(version)version.sha256=sha256;
-      pending.outerHTML=facts([["SHA-256",sha256]]);
-    }).catch(error=>{pending.textContent=error.message;delete pending.dataset.loading;});
-  }
 },true);
 window.addEventListener("resize",()=>{
   document.querySelectorAll(".row-menu[open]").forEach(positionRowMenu);
@@ -1513,6 +1514,16 @@ document.addEventListener("click",async event=>{
     else if(act==="import-for-share")importForm("","share");
     else if(act==="import-for-playlist")importForm("","playlist",id);
     else if(act==="listen"){if(modal.open)modal.close();preview(id);}
+    else if(act==="copy-checksum"){
+      const status=el.closest(".version-file").querySelector('[role="status"]');
+      el.disabled=true;
+      try{
+        const {sha256}=await api("versions/"+id);
+        await navigator.clipboard.writeText(sha256);
+        status.textContent="SHA-256 copiado.";
+      }catch{status.textContent="Não foi possível copiar o SHA-256.";}
+      finally{el.disabled=false;}
+    }
     else if(act==="stop-preview")stopPreview();
     else if(act==="share-current"&&versionPicker.value)shareForm([versionPicker.value],"track");
     else if(act==="share-track")shareForm([id],"track");
@@ -1549,13 +1560,17 @@ document.addEventListener("click",async event=>{
     else if(act==="move-up"){const row=el.parentElement;if(row.previousElementSibling)row.parentElement.insertBefore(row,row.previousElementSibling);}
     else if(act==="link")showLink(await api("link",{id}),savedShareSummary(at("shares",id)));
     else if(act==="copy")await copyInvite(id);
-    else if(act==="logout"){await api("logout",{});resetSelectionMode();selectHistory("");state=null;report=null;csrf="";login();}
+    else if(act==="logout"){
+      const result=await api("logout",{});
+      if(result.logout){location.assign(result.logout);return;}
+      resetSelectionMode();selectHistory("");state=null;report=null;csrf="";login();
+    }
     else if(act==="archive"){await api("demo",{id,action:"archive"});modal.close();await refresh(["demos","history"]);}
     else if(act==="confirm-revoke"){
       dialog("Revogar acesso?",'<p>O acesso será encerrado na distribuição. A revogação é permanente.</p><div class="actions section">'+button("do-revoke","Revogar acesso",id,"danger")+button("close","Cancelar")+'</div>');
     }else if(act==="do-revoke"){await api("revoke",{id});modal.close();await refresh(["shares","history"]);}
     else if(act==="usage"){const u=await api("usage");document.querySelector("#usage").innerHTML=facts([["Armazenamento",(u.storedBytes/1048576).toFixed(1)+" / "+(u.storageLimit/1048576).toFixed(1)+" MiB"],["Operações",u.operations+" / "+u.operationLimit],["Mês",u.month]]);}
-    else if(act==="backup"){el.disabled=true;const r=await api("backup",{});document.querySelector("#backup-result").innerHTML=facts([["Backup criado",r.file]]);}
+    else if(act==="backup"){el.disabled=true;await api("backup",{});document.querySelector("#backup-result").textContent="Backup salvo na pasta privada de backups.";}
   }catch(err){
     if(modal.open){
       let msg=modal.querySelector(".error");
@@ -1662,4 +1677,8 @@ document.addEventListener("submit",async event=>{
     else if(operation!=="login" && operation!=="investigate")toast("Alterações salvas.");
   }catch(error){err.textContent=error.message;}finally{busy.textContent="";submit.disabled=false;f.removeAttribute("aria-busy");}
 });
-refresh().then(restoreDetails).catch(err=>{if(!state)login();else toast(err.message);});
+refresh().then(restoreDetails).catch(err=>{
+  if(state)toast(err.message);
+  else if(accessAuth)root.querySelector("main p").textContent=err.message;
+  else login();
+});

@@ -20,12 +20,13 @@ export interface Bindings {
   MONTHLY_OPERATION_LIMIT?: string
   RETENTION_DAYS?: string
 }
-export type App = { Bindings: Bindings }
+export type App = { Bindings: Bindings, Variables: { roomId: string } }
 export type Ctx = Context<App>
 export type Data = Record<string, unknown>
 export const now = () => Math.floor(Date.now() / 1000)
 export const iso = (seconds: number) => new Date(seconds * 1000).toISOString()
 export const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+export const publicAliasPattern = /^(?=[a-z0-9-]{8,71}$)[a-z0-9]+(?:-[a-z0-9]+)*-[0-9a-f]{6}$/
 export const secretPattern = /^[0-9a-f]{64}$/
 export const inviteCodePattern = /^[2-9A-HJ-NP-Z]{16}$/
 export const active = "s.state='active' AND (s.expires IS NULL OR s.expires>unixepoch())"

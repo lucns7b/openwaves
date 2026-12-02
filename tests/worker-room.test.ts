@@ -1,8 +1,9 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { build } from 'esbuild'
 import { Miniflare, Response } from 'miniflare'
-import { readFile } from 'node:fs/promises'
+import { readdir, readFile } from 'node:fs/promises'
 import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from 'node:crypto'
+import { unstable_splitSqlQuery } from 'wrangler'
 
 const origin = 'http://localhost'
 const publicOrigin = 'https://play.example.test'
@@ -69,12 +70,11 @@ beforeAll(async()=>{
     db.prepare("UPDATE shares SET otp_hash='existing-otp',otp_expires=unixepoch()+300 WHERE id=?").bind(legacyId),
     db.prepare("INSERT INTO dev_mail VALUES(?,'12345678',unixepoch()+300)").bind(legacyId),
   ])
-  const upgrade = (await readFile('migrations/0002_google_oidc.sql','utf8')).trim()
-  await db.batch(upgrade.split(/;(?:\r?\n)+(?=ALTER |CREATE |DROP |INSERT )/).map(statement=>db.prepare(statement)))
-  const streamLimits = (await readFile('migrations/0005_stream_operation_limits.sql','utf8')).trim()
-  await db.batch(streamLimits.split(/;\s*(?=CREATE )/).map(statement=>db.prepare(statement)))
-  const codes = (await readFile('migrations/0006_invite_codes.sql','utf8')).trim()
-  await db.batch(codes.split(/;\s*(?=CREATE )/).map(statement=>db.prepare(statement)))
+  const upgrades = (await readdir('migrations')).filter(name=>name.endsWith('.sql') && name>'0001_room.sql').sort()
+  for (const name of upgrades) {
+    const sql = await readFile('migrations/'+name,'utf8')
+    await db.batch(unstable_splitSqlQuery(sql).map(statement=>db.prepare(statement)))
+  }
 })
 afterAll(async()=>{ await Promise.all([mf?.dispose(),tunnel?.dispose()]) })
 const adminPath = '/api/admin/shares'
@@ -113,38 +113,56 @@ it('reports only ready objects with the registered digest when resuming a public
 })
 async function publish(extra:Record<string,unknown>={}) {
   const room = spec(extra)
-  await checked(await admin(adminPath,'POST',room),201)
+  const {publicAlias} = await checked(await admin(adminPath,'POST',room),201)
   await checked(await admin(objectPath(room,'index.m3u8'),'PUT',manifest),201)
   await checked(await admin(objectPath(room,'seg00000.ts'),'PUT',segment),201)
   await checked(await admin(objectPath(room,'seg00001.ts'),'PUT',segment),201)
   await checked(await admin(adminPath+'/'+room.id+'/publish','POST',{}))
-  return room
+  return {...room,publicAlias:publicAlias as string}
 }
 it('resolves a published invitation code while preserving verification and revocation', async () => {
   const inviteCode = '7MKJ82DFPXGW4NRQ'
   const room = await publish({mode:'email',email:'guest@example.test',inviteCode})
   const resolve = (code:string) => http('/api/rooms/resolve','POST',{code})
-  expect(await checked(await resolve('7mkj-82df-pxgw-4nrq'))).toEqual({id:room.id})
-  expect((await checked(await http(path(room)+'/inspect','POST',{token:inviteCode}))).mode).toBe('email')
-  await checked(await http(path(room)+'/unlock','POST',{token:inviteCode,code:inviteCode}),403)
-  await checked(await http(path(room)),401)
+  expect(room.publicAlias).toMatch(/^faixa-sintetica-[a-f0-9]{6}$/)
+  expect(await checked(await resolve('7mkj-82df-pxgw-4nrq'))).toEqual({id:room.publicAlias})
+  const publicPath = '/api/rooms/'+room.publicAlias
+  expect((await checked(await http(publicPath+'/inspect','POST',{token:inviteCode}))).mode).toBe('email')
+  await checked(await http(publicPath+'/unlock','POST',{token:inviteCode,code:inviteCode}),403)
+  await checked(await http(publicPath),401)
   await checked(await admin(adminPath+'/'+room.id+'/revoke','POST',{}))
   expect(await checked(await resolve(inviteCode),404)).toEqual({error:'share_unavailable'})
   await checked(await admin(adminPath+'/'+room.id,'DELETE'))
 })
 it('adds a code to an existing invite without replacing its link and rejects expired invites', async () => {
   const room = await publish()
+  await db.prepare('UPDATE shares SET public_alias=NULL WHERE id=?').bind(room.id).run()
   const inviteCode = '2CGT6MHFVYWK3AQS'
   const register = adminPath+'/'+room.id+'/invite-code'
   const credentials = {token:room.token,inviteCode}
   await checked(await admin(register,'POST',{...credentials,token:'0'.repeat(64)}),409)
-  expect(await checked(await admin(register,'POST',credentials))).toEqual({registered:true})
-  await checked(await admin(register,'POST',credentials))
+  const recovered = await checked(await admin(register,'POST',credentials))
+  expect(recovered).toEqual({registered:true,publicAlias:expect.stringMatching(/^faixa-sintetica-[a-f0-9]{6}$/)})
+  expect(await checked(await admin(register,'POST',credentials))).toEqual(recovered)
   await checked(await http(path(room)+'/inspect','POST',{token:room.token}))
-  expect(await checked(await http('/api/rooms/resolve','POST',{code:inviteCode}))).toEqual({id:room.id})
+  expect(await checked(await http('/api/rooms/resolve','POST',{code:inviteCode}))).toEqual({id:recovered.publicAlias})
   await db.prepare('UPDATE shares SET expires=unixepoch()-1 WHERE id=?').bind(room.id).run()
   expect(await checked(await http('/api/rooms/resolve','POST',{code:inviteCode}),404)).toEqual({error:'share_unavailable'})
   await checked(await admin(adminPath+'/'+room.id,'DELETE'))
+})
+it('serves the same authenticated room under its alias and uses that alias in media URLs', async () => {
+  const room = await publish()
+  try {
+    expect((await checked(await admin(adminPath,'POST',room))).publicAlias).toBe(room.publicAlias)
+    const publicRoom = {...room,id:room.publicAlias}
+    const cookie = await unlock(publicRoom)
+    expect(await checked(await info(publicRoom,cookie))).toEqual(await checked(await info(room,cookie)))
+    const {manifest:mediaPath} = await checked(await play(publicRoom,cookie))
+    expect(mediaPath).toMatch(new RegExp('^/api/rooms/'+room.publicAlias+'/stream/'))
+    expect(await (await http(mediaPath,'GET',undefined,{Cookie:cookie})).text()).toBe(manifest)
+  } finally {
+    await checked(await admin(adminPath+'/'+room.id,'DELETE'))
+  }
 })
 it('limits repeated code lookups and rejects cross-origin submissions', async () => {
   const resolve = '/api/rooms/resolve'
@@ -250,6 +268,15 @@ describe('migração de convites e login Google em D1 local',()=>{
     await checked(await admin(adminPath+'/'+room.id+'/revoke','POST',{}))
     expect((await checked(await http(path(room)+'/inspect','POST',{token:room.token}),410)).error).toBe('share_revoked')
     expect((await checked(await http(path(room)+'/inspect','POST',{token:randomBytes(32).toString('hex')}),404)).error).toBe('share_unavailable')
+  })
+  it('retorna à mesma URL pública depois do login Google',async()=>{
+    const room = await publish({mode:'google',email:'listener@gmail.com'})
+    const publicRoom = {...room,id:room.publicAlias}
+    const intent = await startGoogle(publicRoom)
+    const response = await callback(intent,{code:googleCode(intent)})
+    expect(response.headers.get('Location')).toBe('/listen/'+room.publicAlias)
+    const cookie = response.headers.getSetCookie().find(header=>header.startsWith('__Host-ow_'+room.id+'='))!
+    expect((await checked(await info(publicRoom,cookie.split(';')[0]))).mode).toBe('google')
   })
   it('emite uma única sessão vinculada ao navegador, protege o subject e impede retomada por outra conta',async()=>{
     const room = await publish({mode:'google',email:'listener@gmail.com',maxSessions:2})

@@ -79,6 +79,8 @@ test('publicação marcada, acesso com código, reprodução e retomada sem cons
   await expect.poll(()=>page.evaluate(()=>navigator.clipboard.readText())).toBe(inviteCode)
   const guest = await page.context().newPage()
   const listener = new URL(invite)
+  expect(listener.pathname).toMatch(new RegExp('^/listen/faixa-sintetica-'+label.slice(-8)+'-[a-f0-9]{6}$'))
+  expect(listener.hash).toMatch(/^#[a-f0-9]{64}$/)
   await guest.goto(listener.origin)
   await guest.getByLabel('Link ou código do convite').fill(inviteCode.toLowerCase())
   await guest.getByRole('button',{name:'Abrir convite'}).click()
@@ -107,8 +109,9 @@ test('publicação marcada, acesso com código, reprodução e retomada sem cons
     'from studio.store import Store',
     'import sys, tempfile',
     'home = Path("/data")',
-    'share = sys.argv[1]',
-    'version = Store(home).one("SELECT v.id, v.suffix FROM versions v JOIN share_tracks t ON t.version_id=v.id WHERE t.share_id=?", (share,))',
+    'store = Store(home)',
+    'share = store.one("SELECT share_id FROM share_public_aliases WHERE alias=?", (sys.argv[1],))["share_id"]',
+    'version = store.one("SELECT v.id, v.suffix FROM versions v JOIN share_tracks t ON t.version_id=v.id WHERE t.share_id=?", (share,))',
     'with tempfile.TemporaryDirectory() as folder:',
     '    pcm, marked = Path(folder)/"pcm.wav", Path(folder)/"marked.wav"',
     '    keys = home/"keys"',
@@ -134,9 +137,9 @@ test('publicação marcada, acesso com código, reprodução e retomada sem cons
 test('a entrada cabe em uma tela móvel e aceita link ou código',async({page})=>{
   await page.setViewportSize({width:390,height:844})
   await page.goto('/')
+  await expect(page.getByRole('link',{name:'Voltar ao Estúdio'})).toHaveCount(0)
+  await expect(page.getByRole('link',{name:'Encontrar um convite no Estúdio'})).toHaveCount(0)
   await expect(page.getByRole('heading',{name:'Compartilhamento privado',exact:true})).toBeVisible()
-  await expect(page.getByRole('link',{name:'Voltar ao Estúdio'})).toBeVisible()
-  await expect(page.getByRole('link',{name:'Encontrar um convite no Estúdio'})).toHaveAttribute('href',studioURL+'/#convites')
   await page.getByLabel('Link ou código do convite').fill('link incompleto')
   await page.getByRole('button',{name:'Abrir convite'}).click()
   await expect(page.getByRole('alert')).toContainText('código de 16 caracteres')
@@ -144,7 +147,7 @@ test('a entrada cabe em uma tela móvel e aceita link ou código',async({page})=
 })
 
 test('recarregar antes de confirmar o acesso mantém o convite',async({page})=>{
-  const id=randomUUID()
+  const id='faixa-sintetica-9aaa07'
   const token='f'.repeat(64)
   const path='/api/rooms/'+id
   await page.route('**'+path,route=>route.fulfill({status:401,json:{error:'session_required'}}))
@@ -154,9 +157,18 @@ test('recarregar antes de confirmar o acesso mantém o convite',async({page})=>{
   })
   await page.goto('/listen/'+id+'#'+token)
   await expect(page.getByLabel('Código fixo',{exact:true})).toBeVisible()
+  await expect(page.getByRole('link',{name:'Voltar',exact:true})).toHaveAttribute('href','/')
   expect(await page.evaluate(()=>location.hash)).toBe('')
   await page.reload()
   await expect(page.getByLabel('Código fixo',{exact:true})).toBeVisible({timeout:1500})
+})
+
+test('sessão de ouvinte mantém saída e omite atalhos do estúdio',async({page})=>{
+  const id=randomUUID()
+  await page.route('**/api/rooms/'+id,route=>route.fulfill({json:{tracks:[],allowSeek:true}}))
+  await page.goto('/listen/'+id)
+  await expect(page.getByRole('button',{name:'Sair',exact:true})).toBeVisible()
+  await expect(page.getByRole('link',{name:'Voltar ao Estúdio'})).toHaveCount(0)
 })
 
 test('menu do estúdio funciona no celular e acompanha a largura da tela', async ({page}) => {

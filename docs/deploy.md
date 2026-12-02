@@ -36,3 +36,15 @@ MAIL_FROM="OpenWaves <acesso@notificacoes.sunse7.com.br>"
 ```
 
 Cadastre `https://play.sunse7.com.br/api/rooms/google/callback` no cliente OAuth de produção. O remetente precisa usar o domínio verificado no Resend. A caixa de teste é desativada nesse modo.
+
+### Studio remoto
+
+Proteja `openwaves.sunse7.com.br` com um aplicativo do Cloudflare Access. Selecione Google como provedor e autorize os e-mails individuais dos administradores. Cadastre o retorno OAuth da equipe do Cloudflare Access no Google além do retorno dos convites. Use a [documentação do Cloudflare para configurar o provedor Google](https://developers.cloudflare.com/cloudflare-one/integrations/identity-providers/google/).
+
+No túnel, encaminhe somente o hostname do Studio para `http://127.0.0.1:18889`, preservando o hostname. Configure os valores abaixo no arquivo privado `tunnel.env` e recrie os serviços. O proxy valida o JWT e o e-mail em cada requisição. O acesso local pelo Studio na porta `18865` continua disponível.
+
+```dotenv
+OPENWAVES_STUDIO_ACCESS_ISSUER=
+OPENWAVES_STUDIO_ACCESS_AUD=
+OPENWAVES_STUDIO_ACCESS_EMAILS=
+```

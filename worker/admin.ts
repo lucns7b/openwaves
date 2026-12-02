@@ -1,5 +1,5 @@
 import { Hono } from 'hono'
-import { artworkNames, bounded, brandingKey, budgets, cleanup, digest, equalSecrets, Fault, hasPublicHost, integer, inviteCodePattern, isLocal, isWebp, iso, json, mac, maxArtwork, now, operation, plain, requireValue, secretPattern, str, token, uuid } from './shared'
+import { artworkNames, bounded, brandingKey, budgets, cleanup, digest, equalSecrets, Fault, hasPublicHost, hex, integer, inviteCodePattern, isLocal, isWebp, iso, json, mac, maxArtwork, now, operation, plain, requireValue, secretPattern, str, token, uuid } from './shared'
 import type { App, Ctx } from './shared'
 
 export const admin = new Hono<App>()
@@ -38,13 +38,39 @@ async function registerInviteCode(c:Ctx,id:string,tokenHash:string,codeHash:stri
       AND state IN ('draft','active')`).bind(id,tokenHash,codeHash).first(),409,'share_conflict')
   }
 }
+async function ensurePublicAlias(c:Ctx,id:string,tokenHash:string) {
+  const db = c.env.DB
+  const share = await db.prepare(`SELECT s.public_alias, t.title FROM shares s
+    JOIN tracks t ON t.share_id=s.id AND t.position=0
+    WHERE s.id=? AND s.token_hash=? AND s.state IN ('draft','active')`)
+    .bind(id,tokenHash).first<{public_alias:string|null,title:string}>()
+  requireValue(share,409,'share_conflict')
+  if (share.public_alias) return share.public_alias
+  const slug = share.title.normalize('NFKD').replace(/\p{M}/gu,'').toLowerCase()
+    .replace(/[^a-z0-9]+/g,'-').replace(/^-+|-+$/g,'').slice(0,64).replace(/-+$/g,'') || 'faixa'
+  for (let attempt=0; attempt<8; attempt++) {
+    const alias = slug+'-'+hex(crypto.getRandomValues(new Uint8Array(3)))
+    const result = await db.prepare(`UPDATE shares SET public_alias=?
+      WHERE id=? AND token_hash=? AND state IN ('draft','active') AND public_alias IS NULL
+      AND NOT EXISTS(SELECT 1 FROM shares WHERE public_alias=?)`)
+      .bind(alias,id,tokenHash,alias).run()
+    if (result.meta.changes) return alias
+    const current = await db.prepare(`SELECT public_alias FROM shares
+      WHERE id=? AND token_hash=? AND state IN ('draft','active')`)
+      .bind(id,tokenHash).first<{public_alias:string|null}>()
+    requireValue(current,409,'share_conflict')
+    if (current.public_alias) return current.public_alias
+  }
+  throw new Fault(503,'share_unavailable')
+}
 admin.post('/shares/:id/invite-code',async c => {
   const id = c.req.param('id')
   const body = await json(c)
   const invite = str(body.token,64,64)
   requireValue(uuid.test(id) && secretPattern.test(invite))
-  await registerInviteCode(c,id,await mac(c.env,'invite:'+id,invite),await inviteCodeHash(c,body.inviteCode))
-  return c.json({registered:true})
+  const tokenHash = await mac(c.env,'invite:'+id,invite)
+  await registerInviteCode(c,id,tokenHash,await inviteCodeHash(c,body.inviteCode))
+  return c.json({registered:true,publicAlias:await ensurePublicAlias(c,id,tokenHash)})
 })
 admin.post('/shares',async c => {
   const b = await json(c,512*1024)
@@ -80,7 +106,7 @@ admin.post('/shares',async c => {
   if (old) {
     requireValue(old.spec_hash===spec && ['draft','active'].includes(old.state),409,'share_conflict')
     if (lookupHash && old.invite_code_hash!==lookupHash) await registerInviteCode(c,id,tokenHash,lookupHash)
-    return c.json({id,token:invite})
+    return c.json({id,token:invite,publicAlias:await ensurePublicAlias(c,id,tokenHash)})
   }
   const {storageLimit,operationLimit,month} = budgets(c.env)
   const insert = db.prepare(`INSERT INTO shares(id,recipient,mode,email,code_hash,token_hash,invite_code_hash,spec_hash,created,expires,max_plays,max_sessions,session_minutes,allow_seek)
@@ -100,7 +126,7 @@ admin.post('/shares',async c => {
   requireValue(created,503,'publication_budget_reached')
   requireValue(created.spec_hash===spec,409,'share_conflict')
   if (lookupHash && created.invite_code_hash!==lookupHash) await registerInviteCode(c,id,tokenHash,lookupHash)
-  return c.json({id,token:invite},201)
+  return c.json({id,token:invite,publicAlias:await ensurePublicAlias(c,id,tokenHash)},201)
 })
 
 function validateManifest(bytes: Uint8Array, count: number) {

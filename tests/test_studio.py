@@ -1,6 +1,7 @@
 import http.client
 import hashlib
 import json
+import os
 from pathlib import Path
 import tempfile
 import threading
@@ -21,6 +22,40 @@ class StudioTests(unittest.TestCase):
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
         self.root = Path(self.directory.name)
+
+    def test_access_session_uses_the_public_origin_and_sign_out(self):
+        studio = Studio(self.root / "live", cloud=Mock())
+        proof = self.root / "studio-proof"
+        proof.write_text("a" * 64)
+        origin = "https://studio.example.test"
+        headers = {"Host":"studio.example.test", "X-OpenWaves-Studio-Proof":"a" * 64,
+                   "X-OpenWaves-Studio-CSRF":"b" * 64}
+        env = {"OPENWAVES_STUDIO_ORIGIN":origin,"OPENWAVES_STUDIO_PROOF_FILE":str(proof)}
+        with patch.dict(os.environ, env), LocalServer(("127.0.0.1",0),studio) as server:
+            thread = threading.Thread(target=server.serve_forever)
+            thread.start()
+            conn = http.client.HTTPConnection("127.0.0.1",server.server_port,timeout=2)
+            try:
+                conn.request("GET","/api/state",headers={"Host":headers["Host"]})
+                response = conn.getresponse()
+                self.assertEqual(response.status,403)
+                response.read()
+                conn.request("GET","/api/state",headers=headers)
+                response = conn.getresponse()
+                self.assertEqual(response.status,200)
+                self.assertEqual(json.loads(response.read())["csrf"],"b" * 64)
+                conn.request("POST","/api/logout","{}",{**headers,"Origin":origin})
+                response = conn.getresponse()
+                self.assertEqual(response.status,403)
+                response.read()
+                conn.request("POST","/api/logout","{}",{**headers,"Origin":origin,"X-Studio-CSRF":"b" * 64})
+                response = conn.getresponse()
+                self.assertEqual(response.status,200)
+                self.assertEqual(json.loads(response.read())["logout"],"/cdn-cgi/access/logout")
+            finally:
+                conn.close()
+                server.shutdown()
+                thread.join()
 
     def test_primary_version_persists_and_drives_playlist_shares(self):
         studio = Studio(self.root / "live", cloud=Mock())
@@ -213,17 +248,39 @@ class StudioTests(unittest.TestCase):
                     ("track", "seg00000.ts", "0"*64), ("track", "index.m3u8", digest)
                 ])
                 return {"ready": [0]}
+            if path == "shares":
+                return {"publicAlias": "faixa-012abc"}
             if method == "PUT":
                 self.assertEqual(file.read(), b"synthetic manifest")
             return {}
 
-        studio.upload_package(call, "fixture", {}, [
+        alias = studio.upload_package(call, "fixture", {}, [
             ("track", uploaded_file, "0"*64), ("track", pending_file, digest)
         ])
+        self.assertEqual(alias, "faixa-012abc")
         self.assertEqual(requests, [
             ("POST", "shares"), ("POST", "shares/fixture/ready"),
             ("PUT", "shares/fixture/tracks/track/objects/index.m3u8"), ("POST", "shares/fixture/publish"),
         ])
+
+    def test_recover_uses_public_alias_and_retains_it_offline(self):
+        cloud = Mock(listener="https://play.example.test")
+        studio = Studio(self.root / "live", cloud=cloud)
+        with studio.store.connect() as db:
+            db.execute("INSERT INTO recipients(id,name,email) VALUES('r','Teste','')")
+            db.execute("""INSERT INTO shares(id,recipient_id,recipient,email,mode,max_sessions,session_minutes,allow_seek,created,status)
+                          VALUES('s','r','Teste','','link',1,60,1,'today','active')""")
+        cloud.call.side_effect = Offline("Distribuição indisponível")
+        with self.assertRaises(Offline):
+            studio.link({"id": "s"})
+        cloud.call.side_effect = None
+        cloud.call.return_value = {"registered": True, "publicAlias": "faixa-012abc"}
+        token, code = studio.store.token("s"), studio.store.invite_code("s")
+        url = cloud.listener + "/listen/faixa-012abc#" + token
+        self.assertEqual(studio.link({"id": "s"}), {"url": url, "inviteCode": code})
+        cloud.call.side_effect = Offline("Distribuição indisponível")
+        reopened = Studio(self.root / "live", cloud=cloud)
+        self.assertEqual(reopened.link({"id": "s"}), {"url": url, "inviteCode": None})
 
     def test_share_reuses_requested_id_for_the_same_google_invite(self):
         media = Mock()

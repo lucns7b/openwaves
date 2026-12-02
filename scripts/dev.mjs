@@ -4,7 +4,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { startTunnelProxy } from './tunnel-proxy.mjs'
+import { createStudioAccessProxy, startTunnelProxy } from './tunnel-proxy.mjs'
 
 const root=fileURLToPath(new URL('../',import.meta.url))
 const base=process.env.LOCALAPPDATA || path.join(homedir(),'.local','share')
@@ -22,9 +22,13 @@ async function localSecret(file) {
 const admin=await localSecret(process.env.OPENWAVES_ADMIN_TOKEN_FILE || path.join(state,'admin-token'))
 const auth=await localSecret(path.join(state,'auth-secret'))
 const publicOrigin=process.env.OPENWAVES_PUBLIC_ORIGIN
-if(publicOrigin && (new URL(publicOrigin).origin!==publicOrigin || !publicOrigin.startsWith('https://'))) {
-  throw Error('OPENWAVES_PUBLIC_ORIGIN precisa ser uma origem HTTPS sem caminho.')
+const studioOrigin=process.env.OPENWAVES_STUDIO_ORIGIN
+for (const [name,origin] of [['OPENWAVES_PUBLIC_ORIGIN',publicOrigin],['OPENWAVES_STUDIO_ORIGIN',studioOrigin]]) {
+  if(origin && (new URL(origin).origin!==origin || !origin.startsWith('https://'))) {
+    throw Error(`${name} precisa ser uma origem HTTPS sem caminho.`)
+  }
 }
+const studioProof=studioOrigin && await localSecret(process.env.OPENWAVES_STUDIO_PROOF_FILE || path.join(state,'studio-proof'))
 const bindings={ADMIN_TOKEN:admin,AUTH_SECRET:auth}
 for(const key of ['GOOGLE_CLIENT_ID','GOOGLE_CLIENT_SECRET','GOOGLE_REDIRECT_URI','RESEND_API_KEY','MAIL_FROM']) {
   if(process.env[key])bindings[key]=process.env[key]
@@ -52,9 +56,10 @@ function run(args){
   child=spawn(process.execPath,args,{stdio:'inherit',env,cwd:root})
   return new Promise((resolve,reject)=>{child.once('error',reject);child.once('exit',code=>code===0?resolve():reject(Error('Comando local terminou com código '+code)))})
 }
-let proxy
+let proxy, studioProxy
 for(const signal of ['SIGTERM','SIGINT'])process.on(signal,()=>{
   proxy?.close()
+  studioProxy?.close()
   child?.kill(signal)
 })
 if(!process.env.OPENWAVES_PREBUILT)await run([path.join(root,'node_modules','vite','bin','vite.js'),'build'])
@@ -63,8 +68,19 @@ await run([wrangler,'d1','migrations','apply','DB','--local','--config',cfg,'--p
 const bind=process.env.OPENWAVES_CONTAINER==='1'?'0.0.0.0':'127.0.0.1'
 console.log('OpenWaves · http://localhost:8787')
 if(publicOrigin)proxy=startTunnelProxy(publicOrigin,bindings.TUNNEL_PROOF,bind)
+if(studioOrigin) {
+  studioProxy=createStudioAccessProxy({
+    origin:studioOrigin,
+    proof:studioProof,
+    issuer:process.env.OPENWAVES_STUDIO_ACCESS_ISSUER,
+    audience:process.env.OPENWAVES_STUDIO_ACCESS_AUD,
+    allowedEmails:process.env.OPENWAVES_STUDIO_ACCESS_EMAILS,
+  },{host:'studio',port:18865})
+  studioProxy.listen(8789,bind)
+}
 try {
   await run([wrangler,'dev','--local','--config',cfg,'--persist-to',dbDir,'--ip',bind,'--port','8787','--log-level','error','--infer-origin-from-routes=false','--no-show-interactive-dev-session'])
 } finally {
   proxy?.close()
+  studioProxy?.close()
 }

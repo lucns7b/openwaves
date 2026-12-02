@@ -16,6 +16,14 @@ from .store import Invalid, Store, now, uid
 
 AUDIO_TYPES = {".wav", ".flac", ".mp3", ".aif", ".aiff", ".ogg", ".opus", ".m4a", ".aac"}
 ARTWORK_TABLES = {"track":"track_artwork", "playlist":"playlist_artwork"}
+PUBLIC_ALIAS = re.compile(r"(?=[a-z0-9-]{8,71}$)[a-z0-9]+(?:-[a-z0-9]+)*-[0-9a-f]{6}")
+
+
+def public_alias(response):
+    alias = response.get("publicAlias") if isinstance(response, dict) else None
+    if not isinstance(alias, str) or not PUBLIC_ALIAS.fullmatch(alias):
+        raise Offline("A distribuição não retornou um endereço de convite válido.")
+    return alias
 
 
 def field(data, key, limit=180, optional=False):
@@ -470,15 +478,16 @@ class Studio:
         if share["mode"] == "code":
             request["code"] = code
         with (self.cloud.pipeline() if isinstance(self.cloud, Cloud) else nullcontext(self.cloud.call)) as call:
-            self.upload_package(call, ident, request, files)
+            alias = self.upload_package(call, ident, request, files)
         with self.store.connect() as db:
             db.execute("UPDATE shares SET status='active' WHERE id=?", (ident,))
+            db.execute("INSERT OR REPLACE INTO share_public_aliases VALUES(?,?)", (ident, alias))
             self.store.log(db, "Compartilhamento publicado", ident)
         shutil.rmtree(root, ignore_errors=True)
-        return self.invite_credentials(ident, request["token"], request["inviteCode"])
+        return self.invite_credentials(alias, request["token"], request["inviteCode"])
 
     def upload_package(self, call, ident, request, files):
-        call("POST","shares",request)
+        alias = public_alias(call("POST","shares",request))
         for start in range(0,len(files),200):
             batch = files[start:start+200]
             try:
@@ -500,6 +509,7 @@ class Studio:
                     stream.seek(0)
                     call("PUT",f"shares/{ident}/tracks/{track_id}/objects/{path.name}",file=stream)
         call("POST",f"shares/{ident}/publish",{})
+        return alias
 
     def link(self, data):
         share = self._share(field(data,"id"))
@@ -509,12 +519,18 @@ class Studio:
         token, code = self.store.token(ident), self.store.invite_code(ident)
         try:
             result = self.cloud.call("POST", f"shares/{ident}/invite-code", {"token": token, "inviteCode": code})
+            alias = public_alias(result)
         except Offline:
-            result = {}
-        return self.invite_credentials(ident, token, code if result.get("registered") is True else None)
+            saved = self.store.rows("SELECT alias FROM share_public_aliases WHERE share_id=?", (ident,))
+            if not saved:
+                raise
+            return self.invite_credentials(saved[0]["alias"], token, None)
+        with self.store.connect() as db:
+            db.execute("INSERT OR REPLACE INTO share_public_aliases VALUES(?,?)", (ident, alias))
+        return self.invite_credentials(alias, token, code if result.get("registered") is True else None)
 
-    def invite_credentials(self, ident, token, code):
-        return {"url": self.cloud.listener + "/listen/" + ident + "#" + token, "inviteCode": code}
+    def invite_credentials(self, alias, token, code):
+        return {"url": self.cloud.listener + "/listen/" + alias + "#" + token, "inviteCode": code}
 
     def revoke(self, data):
         with self.lock, self.store.connect() as db:

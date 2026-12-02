@@ -5,11 +5,16 @@ services:
         required: false
     environment:
       OPENWAVES_PUBLIC_ORIGIN: https://play.sunse7.com.br
+      OPENWAVES_STUDIO_ORIGIN: https://openwaves.sunse7.com.br
+      OPENWAVES_STUDIO_PROOF_FILE: /bridge/studio-proof
     ports: !override
       - "127.0.0.1:18887:8788"
+      - "127.0.0.1:18889:8789"
   studio:
     environment:
       OPENWAVES_PORT: "18865"
       OPENWAVES_LISTENER_URL: https://play.sunse7.com.br
+      OPENWAVES_STUDIO_ORIGIN: https://openwaves.sunse7.com.br
+      OPENWAVES_STUDIO_PROOF_FILE: /run/openwaves/studio-proof
     ports: !override
       - "127.0.0.1:18865:18865"

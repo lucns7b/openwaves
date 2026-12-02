@@ -1,6 +1,6 @@
 import { Hono } from 'hono'
 import { getCookie, setCookie } from 'hono/cookie'
-import { active, artworkNames, config, equalSecrets, Fault, inviteCodePattern, isLocal, iso, json, mac, matchesRequestOrigin, now, requireValue, secretPattern, streamOperation, throttle, token, uuid } from './shared'
+import { active, artworkNames, config, equalSecrets, Fault, inviteCodePattern, isLocal, iso, json, mac, matchesRequestOrigin, now, publicAliasPattern, requireValue, secretPattern, streamOperation, throttle, token, uuid } from './shared'
 import type { App, Ctx, Data } from './shared'
 import { objectKey } from './admin'
 import { googleAuthorization, googleCallbackPath, googleConfig, googleIdentity } from './google'
@@ -12,16 +12,20 @@ rooms.post('/resolve',async c=>{
   await throttle(c.env,'resolve:'+await inviteRateScope(c),30,600)
   const code = normalizeInviteCode((await json(c,1024)).code)
   requireValue(code,404,'share_unavailable')
-  const share = await c.env.DB.prepare(`SELECT id FROM shares s WHERE invite_code_hash=? AND ${active}`)
-    .bind(await mac(c.env,'invite-code',code)).first<{id:string}>()
+  const share = await c.env.DB.prepare(`SELECT COALESCE(public_alias,id) AS room FROM shares s WHERE invite_code_hash=? AND ${active}`)
+    .bind(await mac(c.env,'invite-code',code)).first<{room:string}>()
   requireValue(share,404,'share_unavailable')
-  return c.json({id:share.id})
+  return c.json({id:share.room})
 })
 rooms.use('/:id/*', async (c,next) => {
-  requireValue(uuid.test(c.req.param('id')),404,'share_unavailable')
+  const ref = c.req.param('id')
+  const alias = publicAliasPattern.test(ref)
+  requireValue(alias || uuid.test(ref),404,'share_unavailable')
   if (c.req.method!=='GET') {
     requireValue(await matchesRequestOrigin(c),403,'origin_rejected')
   }
+  const share = alias ? await c.env.DB.prepare('SELECT id FROM shares WHERE public_alias=?').bind(ref).first<{id:string}>() : null
+  c.set('roomId',share?.id ?? ref)
   await next()
 })
 const cookie = (id:string) => '__Host-ow_'+id
@@ -66,7 +70,7 @@ async function invitation(c:Ctx,id:string,body:Data,detailed=false):Promise<Shar
   return share
 }
 rooms.post('/:id/inspect',async c=>{
-  const s = await invitation(c,c.req.param('id'),await json(c),true)
+  const s = await invitation(c,c.var.roomId,await json(c),true)
   return c.json({mode:s.mode,recipient:s.recipient,expiresAt:s.expires===null?null:iso(s.expires),
     maxPlays:s.max_plays,remaining:remaining(s.max_plays,s.plays),allowSeek:!!s.allow_seek})
 })
@@ -77,7 +81,7 @@ function writeGoogleCookie(c:Ctx,state:string,value:string,maxAge:number) {
   setCookie(c,googleCookie(state),value,{httpOnly:true,secure:true,sameSite:'Lax',path:'/',maxAge})
 }
 rooms.post('/:id/google/start',async c=>{
-  const id = c.req.param('id')
+  const id = c.var.roomId
   const share = await invitation(c,id,await json(c),true)
   requireValue(share.mode==='google',400,'google_not_available')
   const cfg = googleConfig(c)
@@ -87,9 +91,10 @@ rooms.post('/:id/google/start',async c=>{
     mac(c.env,'google-state',state), mac(c.env,'google-browser',browser), mac(c.env,'google-nonce',nonce),
     googleAuthorization(cfg,state,nonce,verifier),
   ])
-  await c.env.DB.prepare(`INSERT INTO google_intents(state_hash,share_id,invite_hash,browser_hash,nonce_hash,verifier,expires)
-    VALUES(?,?,?,?,?,?,unixepoch()+?)`)
-    .bind(stateHash,id,share.token_hash,browserHash,nonceHash,verifier,googleIntentLifetime).run()
+  const ref = c.req.param('id')
+  await c.env.DB.prepare(`INSERT INTO google_intents(state_hash,share_id,invite_hash,browser_hash,nonce_hash,verifier,expires,room_alias)
+    VALUES(?,?,?,?,?,?,unixepoch()+?,?)`)
+    .bind(stateHash,id,share.token_hash,browserHash,nonceHash,verifier,googleIntentLifetime,ref===id ? null : ref).run()
   writeGoogleCookie(c,state,browser,googleIntentLifetime)
   return c.json({url})
 })
@@ -105,10 +110,10 @@ async function finishGoogle(c:Ctx) {
   try {
     const [stateHash,browserHash] = await Promise.all([mac(c.env,'google-state',state),mac(c.env,'google-browser',browser)])
     const intent = await db.prepare(`DELETE FROM google_intents WHERE state_hash=? AND browser_hash=? AND expires>unixepoch()
-      RETURNING share_id,invite_hash,nonce_hash,verifier`).bind(stateHash,browserHash)
-      .first<{share_id:string,invite_hash:string,nonce_hash:string,verifier:string}>()
+      RETURNING share_id,invite_hash,nonce_hash,verifier,room_alias`).bind(stateHash,browserHash)
+      .first<{share_id:string,invite_hash:string,nonce_hash:string,verifier:string,room_alias:string|null}>()
     if (!intent || !uuid.test(intent.share_id)) return invalid()
-    roomPath = '/listen/'+intent.share_id
+    roomPath = '/listen/'+(intent.room_alias ?? intent.share_id)
     const share = await db.prepare("SELECT * FROM shares WHERE id=? AND token_hash=? AND mode='google'")
       .bind(intent.share_id,intent.invite_hash).first<Share>()
     requireValue(share,404,'share_unavailable')
@@ -139,7 +144,7 @@ function emailCode() {
   return String(n%100000000).padStart(8,'0')
 }
 rooms.post('/:id/email',async c=>{
-  const id = c.req.param('id')
+  const id = c.var.roomId
   const s = await invitation(c,id,await json(c))
   requireValue(s.mode==='email' && s.email,400,'email_unavailable')
   await throttle(c.env,'resend:'+id,1,60)
@@ -169,7 +174,7 @@ rooms.post('/:id/email',async c=>{
   return c.json({sent:true})
 })
 rooms.post('/:id/unlock',async c=>{
-  const id = c.req.param('id')
+  const id = c.var.roomId
   const body = await json(c)
   const s = await invitation(c,id,body)
   const db = c.env.DB
@@ -225,7 +230,7 @@ async function session(c:Ctx,id:string) {
 }
 const remaining = (max:number|null,used:number) => max===null ? null : Math.max(0,max-used)
 rooms.get('/:id',async c=>{
-  const id = c.req.param('id')
+  const id = c.var.roomId
   const {hash,s} = await session(c,id)
   const {results} = await c.env.DB.prepare(`SELECT t.id,t.title,t.version,t.description,t.duration,t.peaks,g.id AS grantId
     FROM tracks t LEFT JOIN grants g ON g.session_hash=? AND g.share_id=t.share_id AND g.track_id=t.id
@@ -233,7 +238,7 @@ rooms.get('/:id',async c=>{
   const artwork = await c.env.DB.prepare(`SELECT track_id,name FROM objects
     WHERE share_id=? AND ready=1 AND name IN ('cover.webp','playlist.webp')`)
     .bind(id).all<{track_id:string,name:string}>()
-  const artworkPath = (track:string,name:string) => '/api/rooms/'+id+'/artwork/'+track+'/'+name
+  const artworkPath = (track:string,name:string) => '/api/rooms/'+c.req.param('id')+'/artwork/'+track+'/'+name
   const playlist = artwork.results.find(item=>item.name==='playlist.webp')
   const covers = new Set(artwork.results.filter(item=>item.name==='cover.webp').map(item=>item.track_id))
   return c.json({recipient:s.recipient,mode:s.mode,expiresAt:s.expires===null?null:iso(s.expires),maxPlays:s.max_plays,
@@ -242,7 +247,8 @@ rooms.get('/:id',async c=>{
     tracks:results.map(t=>({...t,peaks:JSON.parse(t.peaks),cover:covers.has(t.id) ? artworkPath(t.id,'cover.webp') : null}))})
 })
 rooms.get('/:id/artwork/:track/:name',async c=>{
-  const {id,track,name} = c.req.param()
+  const {track,name} = c.req.param()
+  const id = c.var.roomId
   requireValue(uuid.test(track) && artworkNames.has(name),404,'not_found')
   await session(c,id)
   const exists = await c.env.DB.prepare('SELECT 1 FROM objects WHERE share_id=? AND track_id=? AND name=? AND ready=1')
@@ -254,14 +260,15 @@ rooms.get('/:id/artwork/:track/:name',async c=>{
   return new Response(object.body,{headers:{'Content-Type':'image/webp'}})
 })
 rooms.post('/:id/logout',async c=>{
-  const id = c.req.param('id')
+  const id = c.var.roomId
   const hash = await sessionHash(c,id)
   if (hash) await c.env.DB.prepare('DELETE FROM sessions WHERE share_id=? AND hash=?').bind(id,hash).run()
   writeCookie(c,id,'',0)
   return c.json({ok:true})
 })
 rooms.post('/:id/tracks/:track/play',async c=>{
-  const {id,track} = c.req.param()
+  const {track} = c.req.param()
+  const id = c.var.roomId
   requireValue(uuid.test(track),404,'track_unavailable')
   const {hash} = await session(c,id)
   const b = await json(c)
@@ -284,14 +291,15 @@ rooms.post('/:id/tracks/:track/play',async c=>{
     AND x.expires>unixepoch() AND `+active).bind(hash,id,track).first<{id:string,previous_id:string|null,plays:number,max_plays:number|null,expires:number}>()
   requireValue(current,409,replay ? 'grant_unavailable':'play_limit')
   if (replay && current.previous_id!==replay) throwPlayError(current.id===replay)
-  return c.json({grantId:current.id,manifest:'/api/rooms/'+id+'/stream/'+track+'/'+current.id+'/index.m3u8',
+  return c.json({grantId:current.id,manifest:'/api/rooms/'+c.req.param('id')+'/stream/'+track+'/'+current.id+'/index.m3u8',
     remaining:remaining(current.max_plays,current.plays),expiresAt:iso(current.expires)})
 })
 function throwPlayError(limit:boolean): never {
   requireValue(false,409,limit?'play_limit':'grant_unavailable')
 }
 rooms.get('/:id/stream/:track/:grant/:name',async c=>{
-  const {id,track,grant,name} = c.req.param()
+  const {track,grant,name} = c.req.param()
+  const id = c.var.roomId
   const match = /^seg(\d{5})\.ts$/.exec(name)
   requireValue(uuid.test(track) && uuid.test(grant) && (name==='index.m3u8' || match),404,'media_unavailable')
   const hash = await sessionHash(c,id)
