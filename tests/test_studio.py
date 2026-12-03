@@ -44,6 +44,12 @@ class StudioTests(unittest.TestCase):
                 response = conn.getresponse()
                 self.assertEqual(response.status,200)
                 self.assertEqual(json.loads(response.read())["csrf"],"b" * 64)
+                conn.request("GET","/api/state",headers=headers)
+                response = conn.getresponse()
+                self.assertEqual(response.status,200)
+                response.read()
+                self.assertEqual(studio.store.rows("SELECT action FROM history"),
+                                 [{"action":"Entrada no Studio com Google"}])
                 conn.request("POST","/api/logout","{}",{**headers,"Origin":origin})
                 response = conn.getresponse()
                 self.assertEqual(response.status,403)
@@ -52,6 +58,8 @@ class StudioTests(unittest.TestCase):
                 response = conn.getresponse()
                 self.assertEqual(response.status,200)
                 self.assertEqual(json.loads(response.read())["logout"],"/cdn-cgi/access/logout")
+                self.assertEqual(studio.store.rows("SELECT action FROM history ORDER BY id"),[
+                    {"action":"Entrada no Studio com Google"}, {"action":"Saída do Studio com Google"}])
             finally:
                 conn.close()
                 server.shutdown()
@@ -282,6 +290,88 @@ class StudioTests(unittest.TestCase):
         reopened = Studio(self.root / "live", cloud=cloud)
         self.assertEqual(reopened.link({"id": "s"}), {"url": url, "inviteCode": None})
 
+    def fixed_code_share(self):
+        cloud = Mock(listener="https://play.example.test")
+        media = Mock()
+        studio = Studio(self.root / "live", cloud=cloud, media=media)
+        source = self.root / "synthetic.wav"
+        source.write_bytes(b"synthetic fixture")
+        media.inspect_audio.return_value = {
+            "sha256": hashlib.sha256(source.read_bytes()).hexdigest(), "duration": 1, "peaks": [0.5],
+        }
+
+        def render(audio, dest, *args):
+            dest.mkdir()
+            hashes = {}
+            for name in ("seg00000.ts", "index.m3u8"):
+                payload = name.encode()
+                (dest / name).write_bytes(payload)
+                hashes[name] = hashlib.sha256(payload).hexdigest()
+            return {"manifest": "index.m3u8", "segments": ["seg00000.ts"], "hashes": hashes,
+                    "payload": "0" * 32, "duration": 1}
+
+        media.render.side_effect = render
+        version = studio.import_audio(source, {"title": "Teste", "label": "v1"})["id"]
+        recipient = studio.recipient({"name": "Teste"})["id"]
+        share = studio.share({"versions": [version], "recipient": recipient, "mode": "code",
+                              "sessionMinutes": 60, "maxSessions": 1})
+        return studio, share, cloud
+
+    def test_blank_fixed_code_generates_a_stable_separate_code(self):
+        studio, share, cloud = self.fixed_code_share()
+        remote_codes = []
+        alias = {"publicAlias": "faixa-012abc"}
+
+        def call(method, path, payload=None, file=None):
+            if path == "shares":
+                remote_codes.append(payload["code"])
+                return alias
+            if path.endswith("/ready"):
+                return {"ready": []}
+            if path.endswith("/publish") and len(remote_codes) == 1:
+                raise Offline("Tente novamente.")
+            if path.endswith("/invite-code"):
+                return {**alias, "registered": True}
+            return {}
+
+        cloud.call.side_effect = call
+        with self.assertRaises(Offline):
+            studio.publish({**share, "code": ""})
+        reopened = Studio(studio.store.home, cloud=cloud)
+        result = reopened.publish(share)
+        self.assertEqual(remote_codes, [result["fixedCode"], result["fixedCode"]])
+        self.assertNotEqual(result["fixedCode"], result["inviteCode"])
+        self.assertEqual(reopened.link(share), result)
+        self.assertEqual(reopened.publish(share), result)
+
+    def test_manual_fixed_code_retry_displays_only_the_verified_code(self):
+        studio, share, cloud = self.fixed_code_share()
+        manual = "codigo de teste"
+        alias = {"publicAlias": "faixa-012abc"}
+
+        def call(method, path, payload=None, file=None):
+            if path == "shares":
+                if payload["code"] != manual:
+                    raise Offline("Convite já registrado com outro código.", 409)
+                return alias
+            if path.endswith("/ready"):
+                return {"ready": []}
+            if path.endswith("/invite-code"):
+                return {**alias, "registered": True}
+            return {}
+
+        cloud.call.side_effect = call
+        # Simulate a legacy draft already registered remotely with a manual code.
+        with self.assertRaises(Offline) as failed:
+            studio.publish(share)
+        self.assertEqual(failed.exception.status, 409)
+        result = studio.publish({**share, "code": manual})
+        self.assertEqual(result["fixedCode"], manual)
+        reopened = Studio(studio.store.home, cloud=cloud)
+        self.assertNotIn("fixedCode", reopened.link(share))
+        self.assertNotIn("fixedCode", reopened.publish({**share, "code": "outro código"}))
+        self.assertEqual(reopened.publish({**share, "code": manual}), result)
+
     def test_share_reuses_requested_id_for_the_same_google_invite(self):
         media = Mock()
         studio = Studio(self.root / "live", media=media)
@@ -337,6 +427,7 @@ class StudioTests(unittest.TestCase):
                 self.assertEqual(request("POST", "/api/login", {"password": pin}, Origin="https://example.test")[0], 403)
                 status, cookie, body = request("POST", "/api/login", {"password": pin}, Origin=base)
                 self.assertEqual(status, 200)
+                self.assertEqual(studio.store.rows("SELECT action FROM history"),[{"action":"Entrada local no Studio"}])
                 for flag in ("Secure", "HttpOnly", "SameSite=Strict"):
                     self.assertIn(flag, cookie)
                 cookie = cookie.split(";", 1)[0]

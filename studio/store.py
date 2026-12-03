@@ -141,6 +141,13 @@ class Store:
         return base64.b32encode(digest[:10]).decode("ascii").translate(
             str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ234567", "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"))
 
+    def fixed_code(self, share_id):
+        digest = hmac.digest(self.link_key, ("fixed-code:" + share_id).encode("ascii"), "sha256")
+        return digest[:10].hex().upper()
+
+    def manual_code_fingerprint(self, share_id, code):
+        return hmac.digest(self.link_key, ("manual-code:" + share_id + ":" + code).encode(), "sha256")
+
     @contextlib.contextmanager
     def connect(self, database=None):
         db = sqlite3.connect(database or self.database, timeout=20)

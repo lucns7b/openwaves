@@ -808,6 +808,17 @@ summary::before { margin: 0 10px 3px 2px; color: var(--text-dim); }
 .tool { border-top: 1px solid var(--rule); padding: 18px 0; }
 .tool p { margin: 6px 0 14px; color: var(--text-dim); font-size: 13.5px; max-width: 64ch; }
 .audit { font-size: 13px; margin-top: 14px; }
+.audit-overview { border: 1px solid var(--rule); padding: 16px; margin-bottom: 16px; }
+.audit-overview-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 16px; align-items: center; }
+.audit-overview-head h2 { font-size: 16px; }
+.audit-overview-head p { margin-top: 3px; color: var(--muted); }
+.audit-stats { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,150px),1fr)); gap: 12px; margin: 12px 0 0; }
+.audit-stats > div { border-top: 1px solid var(--rule); padding-top: 8px; }
+.audit-stats dt { color: var(--muted); }
+.audit-stats dd { margin-top: 2px; font-size: 17px; font-variant-numeric: tabular-nums; }
+.audit-network { max-width: min(275px,100%); }
+.audit-network summary { cursor: pointer; color: var(--text-dim); }
+.audit-network .facts { grid-template-columns: minmax(0,1fr); gap: 3px; margin: 5px 0; }
 
 .report { border-top: 1px solid var(--rule-strong); padding-top: 18px; overflow-wrap: anywhere; }
 .report dl, .facts {

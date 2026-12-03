@@ -30,7 +30,7 @@ for (const [name,origin] of [['OPENWAVES_PUBLIC_ORIGIN',publicOrigin],['OPENWAVE
 }
 const studioProof=studioOrigin && await localSecret(process.env.OPENWAVES_STUDIO_PROOF_FILE || path.join(state,'studio-proof'))
 const bindings={ADMIN_TOKEN:admin,AUTH_SECRET:auth}
-for(const key of ['GOOGLE_CLIENT_ID','GOOGLE_CLIENT_SECRET','GOOGLE_REDIRECT_URI','RESEND_API_KEY','MAIL_FROM']) {
+for(const key of ['GOOGLE_CLIENT_ID','GOOGLE_CLIENT_SECRET','GOOGLE_REDIRECT_URI','RESEND_API_KEY','MAIL_FROM','AUDIT_IP_RETENTION_DAYS']) {
   if(process.env[key])bindings[key]=process.env[key]
 }
 if(publicOrigin){
@@ -67,7 +67,15 @@ const dbDir=path.join(state,'emulator')
 await run([wrangler,'d1','migrations','apply','DB','--local','--config',cfg,'--persist-to',dbDir])
 const bind=process.env.OPENWAVES_CONTAINER==='1'?'0.0.0.0':'127.0.0.1'
 console.log('OpenWaves · http://localhost:8787')
-if(publicOrigin)proxy=startTunnelProxy(publicOrigin,bindings.TUNNEL_PROOF,bind)
+if(publicOrigin)proxy=startTunnelProxy(publicOrigin,bindings.TUNNEL_PROOF,bind,process.env.OPENWAVES_AUDIT_EDGE_PROOF)
+// Local Wrangler does not run production cron triggers on its own.
+function maintainDistribution() {
+  void fetch('http://127.0.0.1:8787/api/admin/maintenance',{
+    method:'POST',headers:{Authorization:'Bearer '+admin},signal:AbortSignal.timeout(20_000),
+  }).then(response=>response.body?.cancel()).catch(()=>{})
+}
+const initialMaintenance=publicOrigin?setTimeout(maintainDistribution,60_000).unref():null
+const ongoingMaintenance=publicOrigin?setInterval(maintainDistribution,3_600_000).unref():null
 if(studioOrigin) {
   studioProxy=createStudioAccessProxy({
     origin:studioOrigin,
@@ -81,6 +89,8 @@ if(studioOrigin) {
 try {
   await run([wrangler,'dev','--local','--config',cfg,'--persist-to',dbDir,'--ip',bind,'--port','8787','--log-level','error','--infer-origin-from-routes=false','--no-show-interactive-dev-session'])
 } finally {
+  clearTimeout(initialMaintenance)
+  clearInterval(ongoingMaintenance)
   proxy?.close()
   studioProxy?.close()
 }

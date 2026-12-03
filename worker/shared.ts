@@ -19,6 +19,7 @@ export interface Bindings {
   STORAGE_LIMIT_BYTES?: string
   MONTHLY_OPERATION_LIMIT?: string
   RETENTION_DAYS?: string
+  AUDIT_IP_RETENTION_DAYS?: string
 }
 export type App = { Bindings: Bindings, Variables: { roomId: string } }
 export type Ctx = Context<App>
@@ -109,11 +110,17 @@ export function hasPublicHost(c: Ctx) {
   const host = new URL(origin).host
   return new URL(c.req.url).host===host || c.req.header('Host')?.toLowerCase()===host
 }
-export async function matchesRequestOrigin(c: Ctx) {
+export async function hasTunnelProof(c: Ctx) {
   const proof = c.env.TUNNEL_PROOF
-  if (!proof) return c.req.header('Origin')===requestOrigin(c)
   const supplied = c.req.header('X-OpenWaves-Tunnel-Proof') || ''
-  return secretPattern.test(supplied) && await equalSecrets(supplied,proof)
+  return !!proof && secretPattern.test(supplied) && await equalSecrets(supplied,proof)
+}
+export async function matchesRequestOrigin(c: Ctx) {
+  return c.env.TUNNEL_PROOF ? hasTunnelProof(c) : c.req.header('Origin')===requestOrigin(c)
+}
+export function auditIpRetention(env:Bindings) {
+  const raw = env.AUDIT_IP_RETENTION_DAYS
+  return raw===undefined ? 7 : /^(?:[0-9]|[12][0-9]|30)$/.test(raw) ? Number(raw) : 0
 }
 export function budgets(env: Bindings) {
   return { storageLimit: config(env.STORAGE_LIMIT_BYTES, 1024**3,0), operationLimit: config(env.MONTHLY_OPERATION_LIMIT, 100000,0), month:new Date().toISOString().slice(0,7) }
@@ -153,6 +160,9 @@ export async function cleanup(env: Bindings) {
     const q = env.DB.prepare('DELETE FROM '+table+' WHERE rowid IN (SELECT rowid FROM '+table+' WHERE '+condition+' LIMIT 2000)')
     await (table === 'events' ? q.bind(ttl*86400) : q).run()
   }
+  await env.DB.prepare(`UPDATE events SET ip=NULL,ip_expires_at=NULL WHERE id IN
+    (SELECT id FROM events WHERE ip IS NOT NULL AND (ip_expires_at<=unixepoch() OR at<=unixepoch()-?) LIMIT 2000)`)
+    .bind(auditIpRetention(env)*86400).run()
   await env.DB.prepare('UPDATE shares SET otp_hash=NULL,otp_expires=NULL WHERE otp_expires<=unixepoch()').run()
   await env.DB.prepare('DELETE FROM stream_operations WHERE rowid IN (SELECT rowid FROM stream_operations WHERE month<? LIMIT 2000)')
     .bind(month).run()

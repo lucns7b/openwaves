@@ -60,7 +60,6 @@ function Cover({custom}: {custom: string | null}) {
   const image = custom && failed !== custom ? custom : null
   return <figure className={image ? 'cover has-artwork' : 'cover'}>
     <img src={image ?? brand.cover} alt="" width={519} height={519} onError={() => setFailed(image)}/>
-    {!image && <figcaption aria-hidden="true">{brand.artist}</figcaption>}
   </figure>
 }
 
@@ -116,9 +115,11 @@ function App() {
   async function enter() {
     setBusy(true)
     setError(callbackNotice)
+    const credential = invitation
     try {
       try {
         await loadRoom()
+        if (credential && !googleResult) void api(path + '/inspect', { token: credential }).catch(() => {})
         return
       } catch (error) {
         if (!(error instanceof ApiError) || error.status !== 401) throw error
@@ -310,6 +311,10 @@ function App() {
           {!busy && (!info || error) && <div className="invite-help">
             <p>Sem o convite? Peça o link ou o código a quem enviou.</p>
           </div>}
+          <details className="access-privacy">
+            <summary>Dados de acesso</summary>
+            <p>O Studio registra entradas, uso do player e sinais de abuso. A conexão pode informar o IP e a localização aproximada.</p>
+          </details>
         </section>}
       </div>
       {room && <Details access={room}/>}

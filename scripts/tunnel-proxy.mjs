@@ -1,5 +1,6 @@
-import { createHmac } from 'node:crypto'
+import { createHmac, timingSafeEqual } from 'node:crypto'
 import { createServer, request } from 'node:http'
+import { isIP } from 'node:net'
 import { pipeline } from 'node:stream'
 import { createRemoteJWKSet, jwtVerify } from 'jose'
 
@@ -37,7 +38,25 @@ function forward(incoming, outgoing, target, headers, protectResponse = false) {
   pipeline(incoming,upstream,()=>{})
 }
 
-export function startTunnelProxy(origin, proof, bind) {
+function auditHeaders(headers, edgeProof) {
+  const sentProof = headers['x-openwaves-edge-proof']
+  const country = headers['x-openwaves-edge-country']
+  const region = headers['x-openwaves-edge-region']
+  const ip = headers['cf-connecting-ip']
+  for (const name of Object.keys(headers)) {
+    if (/^x-openwaves-(edge|audit)-/.test(name)) delete headers[name]
+  }
+  const validProof = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)
+  if (!validProof(edgeProof) || !validProof(sentProof) ||
+      !timingSafeEqual(Buffer.from(edgeProof),Buffer.from(sentProof))) return
+  if (typeof ip === 'string' && isIP(ip)) headers['x-openwaves-audit-ip'] = ip
+  if (typeof country === 'string' && /^[A-Z]{2}$/.test(country)) {
+    headers['x-openwaves-audit-country'] = country
+    if (typeof region === 'string' && /^[A-Z0-9-]{1,16}$/.test(region)) headers['x-openwaves-audit-region'] = region
+  }
+}
+
+export function startTunnelProxy(origin, proof, bind, edgeProof) {
   const host = new URL(origin).host
   const proxy = createServer({requestTimeout:60_000}, (incoming, outgoing) => {
     const path = incoming.url || ''
@@ -47,6 +66,7 @@ export function startTunnelProxy(origin, proof, bind) {
       return end(outgoing,403,'origin_rejected')
     }
     const headers = forwardedHeaders(incoming.headers)
+    auditHeaders(headers,edgeProof)
     headers.host = host
     headers['x-openwaves-tunnel-proof'] = proof
     forward(incoming,outgoing,{host:'127.0.0.1',port:8787},headers)

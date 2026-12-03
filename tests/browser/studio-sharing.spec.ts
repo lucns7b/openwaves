@@ -2,6 +2,29 @@ import { expect, test } from '@playwright/test'
 
 const studioURL = process.env.OPENWAVES_STUDIO_URL || 'http://localhost:8765'
 
+test('mostra métricas do convite e revela a conexão somente ao abrir os detalhes',async({page})=>{
+  const invite={id:'fixture-invite',recipient:'Ouvinte de teste',status:'active',mode:'code',created:'2026-11-30T12:00:00Z',
+    expires_at:'2034-11-30T12:00:00Z',session_minutes:60,max_sessions:1,allow_seek:1}
+  await page.route('**/api/state',route=>route.fulfill({json:{settings:{brand:'SUNSE7'},csrf:'fixture',
+    demos:[],versions:[],playlists:[],playlistItems:[],shares:[invite],shareTracks:[],history:[],recipients:[]}}))
+  await page.route('**/api/events',route=>{
+    expect(route.request().postDataJSON()).toEqual({id:invite.id})
+    return route.fulfill({json:{events:[{id:1,kind:'session_opened',at:'2026-11-30T15:30:02Z',
+      accessMethod:'invite_code',loginMethod:'fixed',ip:'203.0.113.8',country:'BR',region:'SP'}],
+      summary:{linkAccesses:2,inviteCodeAccesses:3,sessions:1,listenedSeconds:64},nextBefore:null}})
+  })
+  await page.goto(studioURL)
+  await page.getByRole('button',{name:'Compartilhamentos',exact:true}).click()
+  await page.getByRole('button',{name:'Gerenciar',exact:true}).click()
+  await page.getByRole('button',{name:'Ver atividade',exact:true}).click()
+  await expect(page.getByRole('heading',{name:'Atividade do convite',exact:true})).toBeVisible()
+  await expect(page.getByText('1 min 4 s',{exact:true})).toBeVisible()
+  await expect(page.getByText('203.0.113.8',{exact:true})).toBeHidden()
+  await page.getByText('Dados da conexão',{exact:true}).click()
+  await expect(page.getByText('203.0.113.8',{exact:true})).toBeVisible()
+  await expect(page.getByText('SP, Brasil',{exact:true})).toBeVisible()
+})
+
 test('pagina o catálogo e mantém a seleção e a busca ao trocar de página', async ({ page }) => {
   const demos = Array.from({length: 105}, (_, i) => ({ id: 'demo'+i, title: 'Faixa '+i, archived: 0 }))
   const versions = demos.map(demo => ({ id: 'version-'+demo.id, demo_id: demo.id, label: 'v1', duration: 30 }))
@@ -121,7 +144,7 @@ test('convite mantém escolhas, cadastra destinatário e continua a publicação
   await expect(step('review')).toBeVisible()
   await expect(step('review')).toContainText('Convidada de teste')
   await expect(step('review')).toContainText('2 reproduções')
-  const code = wizard.getByLabel('Código a fornecer ao destinatário')
+  const code = wizard.getByLabel('Código fixo (opcional)',{exact:true})
   await code.fill('codigo-de-teste')
   await back.click()
   await expect(wizard.getByRole('radio', { name: 'Convite com código fixo', exact: true })).toBeChecked()

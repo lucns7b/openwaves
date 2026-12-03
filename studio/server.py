@@ -54,6 +54,9 @@ class LocalServer(ThreadingHTTPServer):
             db.execute("""CREATE TABLE IF NOT EXISTS sessions (
                 token BLOB PRIMARY KEY, expires INTEGER NOT NULL, csrf TEXT NOT NULL
             )""")
+            db.execute("""CREATE TABLE IF NOT EXISTS access_logins (
+                session_hash BLOB PRIMARY KEY, expires INTEGER NOT NULL
+            )""")
         self.failures = deque()
         self.guard = threading.Lock()
         self.uploads = threading.BoundedSemaphore(2)
@@ -170,6 +173,29 @@ class Handler(BaseHTTPRequestHandler):
             raise Invalid("Dados inválidos.")
         return data
 
+    def record_auth(self, action):
+        store = self.server.studio.store
+        try:
+            with store.connect() as db:
+                store.log(db, action)
+        except sqlite3.Error:
+            pass
+
+    def record_google_login(self):
+        session_hash = hashlib.sha256(self.access_csrf.encode()).digest()
+        now = int(time.time())
+        try:
+            with self.session_db() as db:
+                new_login = db.execute("""INSERT INTO access_logins(session_hash,expires) VALUES(?,?)
+                    ON CONFLICT(session_hash) DO UPDATE SET expires=excluded.expires WHERE expires<=?""",
+                    (session_hash, now + 2 * 86400, now)).rowcount
+                if new_login:
+                    db.execute("DELETE FROM access_logins WHERE expires<=?", (now,))
+            if new_login:
+                self.record_auth("Entrada no Studio com Google")
+        except sqlite3.Error:
+            pass
+
     def login(self):
         data = self.data()
         t = time.monotonic()
@@ -181,6 +207,8 @@ class Handler(BaseHTTPRequestHandler):
                 raise RequestError(429,"Aguarde cinco minutos antes de tentar novamente.")
             if not self.server.studio.store.valid_login(data.get("password")):
                 failures.append(t)
+                if len(failures) == 8:
+                    self.record_auth("Tentativas de entrada local bloqueadas")
                 raise RequestError(401,"Credencial inválida.")
             failures.clear()
         remember = data.get("remember", True) is True
@@ -194,6 +222,7 @@ class Handler(BaseHTTPRequestHandler):
         cookie = COOKIE_NAME + "=" + token + COOKIE_FLAGS
         if remember:
             cookie += "; Max-Age=" + str(lifetime)
+        self.record_auth("Entrada local no Studio")
         self.reply(200,{"csrf":csrf},cookie=cookie)
 
     def upload(self, path):
@@ -306,6 +335,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.preview(preview[1])
                 return
             if path == "/api/state":
+                if self.access_csrf:
+                    self.record_google_login()
                 requested = self.headers.get("X-Studio-Sections")
                 sections = set(requested.split(",")) if requested else None
                 self.reply(200,dict(studio.state(include_checksums=self.headers.get("X-Studio-Catalog") != "summary",
@@ -323,10 +354,12 @@ class Handler(BaseHTTPRequestHandler):
         self.session(True)
         if path == "/api/logout":
             if self.access_csrf:
+                self.record_auth("Saída do Studio com Google")
                 self.reply(200,{"logout":"/cdn-cgi/access/logout"})
                 return
             with self.session_db() as db:
                 db.execute("DELETE FROM sessions WHERE token=?", (self.key(),))
+            self.record_auth("Saída local do Studio")
             self.reply(200,{},cookie=COOKIE_NAME + "=" + COOKIE_FLAGS + "; Max-Age=0")
             return
         if artwork:

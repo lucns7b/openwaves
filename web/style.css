@@ -186,11 +186,11 @@ p, h1, h2, figure, dl, ol { margin: 0; }
 
 .cover img {
   display: block;
-  width: 74%;
-  height: 72%;
+  width: 78%;
+  height: 78%;
   position: absolute;
-  left: 13%;
-  top: 2%;
+  inset: 0;
+  margin: auto;
   object-fit: contain;
 }
 .cover.has-artwork img {
@@ -200,19 +200,6 @@ p, h1, h2, figure, dl, ol { margin: 0; }
   object-fit: cover;
 }
 
-.cover figcaption {
-  align-self: end;
-  position: relative;
-  margin: 5.5%;
-  color: var(--white);
-  font-family: 'Barlow Condensed', Impact, sans-serif;
-  font-weight: 700;
-  letter-spacing: -0.03em;
-  line-height: 0.82;
-  font-size: clamp(56px, 6.2vw, 84px);
-  text-shadow: 0 2px 16px rgba(0, 0, 0, 0.78);
-  user-select: none;
-}
 
 .content { grid-area: content; min-width: 0; }
 
@@ -632,7 +619,9 @@ p, h1, h2, figure, dl, ol { margin: 0; }
 .details dd { color: var(--text); margin: 0; text-align: right; overflow-wrap: anywhere; min-width: 0; }
 
 .invite-help { margin-top: 12px; color: var(--text-dim); font-size: 13px; }
-.invite-help .text-button { text-decoration: underline; text-underline-offset: 4px; }
+.access-privacy { margin-top: 12px; max-width: 44ch; color: var(--text-dim); font-size: 13px; }
+.access-privacy summary { width: fit-content; cursor: pointer; }
+.access-privacy p { margin-top: 6px; line-height: 1.5; }
 
 /* ==================== NOTICES (MONOCHROME) ==================== */
 .notice {
@@ -665,8 +654,6 @@ p, h1, h2, figure, dl, ol { margin: 0; }
     padding-block: 16px 32px;
   }
   .cover { aspect-ratio: auto; height: clamp(128px, 34vw, 190px); }
-  .cover img { height: 62%; }
-  .cover figcaption { margin: 14px; font-size: clamp(44px, 12vw, 68px); }
   .gate { padding-top: 0; }
   .gate-method, .gate-loading { margin-top: var(--space-3); padding-top: var(--space-3); }
   .invite-form { margin-top: var(--space-3); }

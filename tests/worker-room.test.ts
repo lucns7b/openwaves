@@ -197,6 +197,82 @@ async function unlock(r:Room,code?:string) {
 }
 const play = (r:Room,Cookie:string,body:object={}) => http(path(r)+'/tracks/'+track+'/play','POST',body,{Cookie})
 const info = (r:Room,Cookie:string) => http(path(r),'GET',undefined,{Cookie})
+it('reports invite access and fixed-code activity without accepting local location headers', async () => {
+  const code = '13579246'
+  const inviteCode = 'B34JK5MW8S47ACDX'
+  const room = await publish({mode:'code',code,inviteCode})
+  const eventsPath = adminPath+'/'+room.id+'/events'
+  try {
+    await checked(await http(eventsPath),401)
+    await checked(await http(path(room)+'/inspect','POST',{token:room.token},{
+      'CF-Connecting-IP':'192.0.2.123','CF-IPCountry':'BR','X-Forwarded-For':'192.0.2.124',
+    }))
+    await checked(await http(path(room)+'/inspect','POST',{token:inviteCode}))
+    for (let i=0;i<3;i++) await checked(await requestSession(room,'incorrect'),403)
+    const response = await http(path(room)+'/unlock','POST',{token:inviteCode,code})
+    await checked(response)
+    const data = await checked(await admin(eventsPath))
+    expect(data.events).toEqual(expect.arrayContaining([
+      expect.objectContaining({kind:'access',accessMethod:'link',ip:null,country:null,region:null}),
+      expect.objectContaining({kind:'access',accessMethod:'invite_code'}),
+      expect.objectContaining({kind:'session_opened',accessMethod:'invite_code',loginMethod:'fixed',expiresAt:expect.any(String)}),
+      expect.objectContaining({kind:'suspicious_activity',reason:'repeated_invalid_credentials',loginMethod:'fixed'}),
+    ]))
+    expect(data.summary).toMatchObject({linkAccesses:1,inviteCodeAccesses:1,sessions:1,fixedLogins:1,suspiciousEvents:1})
+    expect(JSON.stringify(data)).not.toContain(inviteCode)
+    expect(JSON.stringify(data)).not.toContain(room.token)
+    expect(JSON.stringify(data)).not.toContain(code)
+  } finally {
+    await checked(await admin(adminPath+'/'+room.id,'DELETE'))
+  }
+})
+it('caps reported listening time independently of authoritative play grants', async () => {
+  const room = await publish()
+  const eventsPath = adminPath+'/'+room.id+'/events'
+  try {
+    const cookie = await unlock(room)
+    const {grantId} = await checked(await play(room,cookie))
+    const activityPath = path(room)+'/tracks/'+track+'/activity'
+    const activity = (payload:object,Cookie=cookie) => http(activityPath,'POST',{grantId,...payload},{Cookie})
+    await checked(await activity({action:'progress',listenedSeconds:12},''),401)
+    await checked(await activity({action:'play_click'}))
+    await db.prepare('UPDATE grants SET started=unixepoch()-20 WHERE id=?').bind(grantId).run()
+    await checked(await activity({action:'progress',listenedSeconds:30}))
+    await checked(await activity({action:'pause_click',listenedSeconds:30}))
+    const data = await checked(await admin(eventsPath))
+    expect(data.summary).toMatchObject({plays:1,replays:0,playClicks:1,pauseClicks:1,listenedSeconds:12})
+    const sample = data.events.find((event:{kind:string})=>event.kind==='listening')
+    expect(sample).toMatchObject({listenedSeconds:12,trackId:track})
+    await checked(await admin(eventsPath,'DELETE',{ids:[sample.id]}))
+    await checked(await activity({action:'progress',listenedSeconds:30}))
+    expect((await checked(await admin(eventsPath))).summary.listenedSeconds).toBe(0)
+    await checked(await http(path(room)+'/logout','POST',{}, {Cookie:cookie}))
+    await checked(await http(path(room)+'/logout','POST',{}, {Cookie:cookie}))
+    const {events} = await checked(await admin(eventsPath))
+    expect(events.filter((event:{kind:string})=>event.kind==='session_closed'))
+      .toEqual([expect.objectContaining({accessMethod:'link',expiresAt:expect.any(String)})])
+  } finally {
+    await checked(await admin(adminPath+'/'+room.id,'DELETE'))
+  }
+})
+it('hides raw IPs at expiry and removes them during maintenance while keeping coarse location', async () => {
+  const room = await publish()
+  try {
+    const {meta} = await db.prepare(`INSERT INTO events(share_id,kind,at,ip,ip_expires_at,country,region)
+      VALUES(?,'access',unixepoch()-30,'192.0.2.123',unixepoch()+60,'BR','SP')`).bind(room.id).run()
+    const id = meta.last_row_id
+    const eventsPath = adminPath+'/'+room.id+'/events'
+    const get = async () => (await checked(await admin(eventsPath))).events[0]
+    expect(await get()).toMatchObject({ip:'192.0.2.123',country:'BR',region:'SP'})
+    await db.prepare('UPDATE events SET ip_expires_at=unixepoch()-1 WHERE id=?').bind(id).run()
+    expect(await get()).toMatchObject({ip:null,country:'BR',region:'SP'})
+    await checked(await admin('/api/admin/maintenance','POST',{}))
+    expect(await db.prepare('SELECT ip,ip_expires_at,country,region FROM events WHERE id=?').bind(id).first())
+      .toEqual({ip:null,ip_expires_at:null,country:'BR',region:'SP'})
+  } finally {
+    await checked(await admin(adminPath+'/'+room.id,'DELETE'))
+  }
+})
 const googleStart = (r:Room, headers:Record<string,string>={}) => http(path(r)+'/google/start','POST',{token:r.token},headers)
 async function startGoogle(r:Room) {
   const response = await googleStart(r)
@@ -270,13 +346,16 @@ describe('migração de convites e login Google em D1 local',()=>{
     expect((await checked(await http(path(room)+'/inspect','POST',{token:randomBytes(32).toString('hex')}),404)).error).toBe('share_unavailable')
   })
   it('retorna à mesma URL pública depois do login Google',async()=>{
-    const room = await publish({mode:'google',email:'listener@gmail.com'})
-    const publicRoom = {...room,id:room.publicAlias}
+    const inviteCode = 'BG3AHEFDMS4PYW6J'
+    const room = await publish({mode:'google',email:'listener@gmail.com',inviteCode})
+    const publicRoom = {...room,id:room.publicAlias,token:inviteCode}
     const intent = await startGoogle(publicRoom)
     const response = await callback(intent,{code:googleCode(intent)})
     expect(response.headers.get('Location')).toBe('/listen/'+room.publicAlias)
     const cookie = response.headers.getSetCookie().find(header=>header.startsWith('__Host-ow_'+room.id+'='))!
     expect((await checked(await info(publicRoom,cookie.split(';')[0]))).mode).toBe('google')
+    const {events} = await checked(await admin(adminPath+'/'+room.id+'/events'))
+    expect(events).toEqual([expect.objectContaining({kind:'session_opened',accessMethod:'invite_code',loginMethod:'google'})])
   })
   it('emite uma única sessão vinculada ao navegador, protege o subject e impede retomada por outra conta',async()=>{
     const room = await publish({mode:'google',email:'listener@gmail.com',maxSessions:2})
@@ -479,6 +558,9 @@ describe('publicação e autorizações no D1/R2 local',()=>{
     expect(responses.filter(x=>x.status===200)).toHaveLength(1)
     expect((await requestSession(r,code)).status).toBe(403)
     expect((await admin(mailbox)).status).toBe(404)
+    const {events,summary} = await checked(await admin(adminPath+'/'+r.id+'/events'))
+    expect(events).toEqual([expect.objectContaining({kind:'session_opened',accessMethod:'link',loginMethod:'otp'})])
+    expect(summary.otpLogins).toBe(1)
   })
   it('não libera saltos adiantados quando a busca está desativada, permite retries sequenciais',async()=>{
     const r = await publish({allowSeek:false})

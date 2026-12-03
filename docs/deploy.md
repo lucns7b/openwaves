@@ -48,3 +48,9 @@ OPENWAVES_STUDIO_ACCESS_ISSUER=
 OPENWAVES_STUDIO_ACCESS_AUD=
 OPENWAVES_STUDIO_ACCESS_EMAILS=
 ```
+
+### Histórico de acesso
+
+Para registrar IP e localização aproximada no modo túnel, configure `OPENWAVES_AUDIT_EDGE_PROOF` no arquivo privado. Use uma regra de transformação de requisição do Cloudflare limitada a `play.sunse7.com.br/api/rooms/` para substituir `x-openwaves-edge-proof` pelo mesmo valor, `x-openwaves-edge-country` por `ip.src.country` e `x-openwaves-edge-region` por `ip.src.region_code`.
+
+O IP fica disponível por sete dias por padrão. Use `AUDIT_IP_RETENTION_DAYS` para ajustar esse prazo ou definir `0` para desativar o registro de IP. O tempo mostrado no Histórico é estimado a partir dos eventos do player.

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } fr
 import type Hls from 'hls.js'
 import { accessNotice, api, clock, errorNotice, type AccessNotice, type Grant, type Track } from './api'
 import { Icon } from './Icon'
+import { trackPlaybackActivity } from './playback-activity'
 import { keyboardPosition, mountWaveform } from '../studio/static/player-shared.mjs'
 import '../studio/static/player-shared.css'
 
@@ -77,6 +78,7 @@ export function Player({
   const nativeResume = useRef(0)
   const lastPositionWrite = useRef(0)
   const playbackAttempt = useRef(0)
+  const activity = useRef<ReturnType<typeof trackPlaybackActivity>>(null)
   const [phase, setPhase] = useState<Playback>(() => track.grantId && saved(track.grantId) === -1 ? 'ended' : 'ready')
   const [position, setPosition] = useState(phase === 'ended' ? track.duration : 0)
   const [seekReady, setSeekReady] = useState(false)
@@ -99,16 +101,29 @@ export function Player({
   useEffect(() => {
     live.current = true
     const audio = media.current!
+    const playbackActivity = trackPlaybackActivity(audio, path + '/tracks/' + track.id + '/activity')
+    activity.current = playbackActivity
     const flush = () => {
       const id = grant.current
       if (id && source.current && audio.currentTime > 0 && !audio.ended && saved(id) !== -1) {
         save(id, audio.currentTime)
       }
     }
-    window.addEventListener('pagehide', flush)
+    const pageHide = () => {
+      flush()
+      playbackActivity.flush()
+    }
+    const visibilityChanged = () => {
+      if (document.visibilityState === 'hidden') playbackActivity.flush()
+    }
+    window.addEventListener('pagehide', pageHide)
+    document.addEventListener('visibilitychange', visibilityChanged)
     return () => {
       flush()
-      window.removeEventListener('pagehide', flush)
+      window.removeEventListener('pagehide', pageHide)
+      document.removeEventListener('visibilitychange', visibilityChanged)
+      playbackActivity.dispose()
+      activity.current = null
       live.current = false
       engine.current?.destroy()
       engine.current = null
@@ -116,7 +131,7 @@ export function Player({
       audio.removeAttribute('src')
       audio.load()
     }
-  }, [track.id])
+  }, [path, track.id])
 
   useEffect(() => {
     if (!media.current) return
@@ -145,6 +160,7 @@ export function Player({
     if (!audio || requesting.current) return
     if (!audio.paused && !audio.ended) {
       playbackAttempt.current += 1
+      activity.current?.pauseClick()
       audio.pause()
       setPhase('paused')
       return
@@ -169,6 +185,7 @@ export function Player({
       onGrant(track.id, auth.grantId, auth.remaining)
       if (!live.current) return
       grant.current = auth.grantId
+      activity.current?.playClick(auth.grantId)
       lastPositionWrite.current = 0
 
       const manifest = new URL(auth.manifest, location.origin)

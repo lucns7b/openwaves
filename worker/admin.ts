@@ -1,5 +1,5 @@
 import { Hono } from 'hono'
-import { artworkNames, bounded, brandingKey, budgets, cleanup, digest, equalSecrets, Fault, hasPublicHost, hex, integer, inviteCodePattern, isLocal, isWebp, iso, json, mac, maxArtwork, now, operation, plain, requireValue, secretPattern, str, token, uuid } from './shared'
+import { artworkNames, auditIpRetention, bounded, brandingKey, budgets, cleanup, digest, equalSecrets, Fault, hasPublicHost, hex, integer, inviteCodePattern, isLocal, isWebp, iso, json, mac, maxArtwork, now, operation, plain, requireValue, secretPattern, str, token, uuid } from './shared'
 import type { App, Ctx } from './shared'
 
 export const admin = new Hono<App>()
@@ -272,10 +272,34 @@ async function usage(c:Ctx) {
 }
 admin.get('/usage',async c=>c.json(await usage(c)))
 admin.get('/shares/:id/events',async c => {
+  const id = c.req.param('id')
   const before = integer(Number(c.req.query('before') ?? Number.MAX_SAFE_INTEGER),1,Number.MAX_SAFE_INTEGER)
-  const {results} = await c.env.DB.prepare('SELECT id,kind,at,track_id AS trackId FROM events WHERE share_id=? AND id<? ORDER BY id DESC LIMIT 200')
-    .bind(c.req.param('id'),before).all<{id:number,kind:string,at:number,trackId:string|null}>()
-  return c.json({events:results.map(e=>({...e,at:iso(e.at)})),nextBefore:results.length===200 ? results.at(-1)?.id : null})
+  const db = c.env.DB
+  const [page, totals] = await db.batch<Record<string,number|string|null>>([
+    db.prepare(`SELECT id,kind,at,track_id AS trackId,access_method AS accessMethod,login_method AS loginMethod,
+      expires_at AS expiresAt,share_expires_at AS shareExpiresAt,
+      CASE WHEN ip_expires_at>unixepoch() AND at>unixepoch()-? THEN ip END AS ip,
+      country,region,listened_seconds AS listenedSeconds,reason
+      FROM events WHERE share_id=? AND id<? ORDER BY id DESC LIMIT 201`)
+      .bind(auditIpRetention(c.env)*86400,id,before),
+    db.prepare(`SELECT COUNT(*) FILTER(WHERE kind='access') AS accesses,
+      COUNT(*) FILTER(WHERE kind='access' AND access_method='link') AS linkAccesses,
+      COUNT(*) FILTER(WHERE kind='access' AND access_method='invite_code') AS inviteCodeAccesses,
+      COUNT(*) FILTER(WHERE kind='session_opened') AS sessions,
+      COUNT(*) FILTER(WHERE kind='session_opened' AND login_method='fixed') AS fixedLogins,
+      COUNT(*) FILTER(WHERE kind='session_opened' AND login_method='otp') AS otpLogins,
+      COUNT(*) FILTER(WHERE kind='session_opened' AND login_method='google') AS googleLogins,
+      COUNT(*) FILTER(WHERE kind='play') AS plays,COUNT(*) FILTER(WHERE kind='replay') AS replays,
+      COUNT(*) FILTER(WHERE kind='play_click') AS playClicks,COUNT(*) FILTER(WHERE kind='pause_click') AS pauseClicks,
+      COALESCE(SUM(listened_seconds),0) AS listenedSeconds,
+      COUNT(*) FILTER(WHERE kind='suspicious_activity') AS suspiciousEvents
+      FROM events WHERE share_id=?`).bind(id),
+  ])
+  const results = page.results.slice(0,200)
+  const events = results.map(event=>({...event,at:iso(Number(event.at)),
+    expiresAt:event.expiresAt===null ? null : iso(Number(event.expiresAt)),
+    shareExpiresAt:event.shareExpiresAt===null ? null : iso(Number(event.shareExpiresAt))}))
+  return c.json({events,nextBefore:page.results.length>200 ? results.at(-1)?.id : null,summary:totals.results[0]})
 })
 admin.delete('/shares/:id/events', async c => {
   const {ids} = await json(c, 4096)

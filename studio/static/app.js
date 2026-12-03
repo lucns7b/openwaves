@@ -383,6 +383,7 @@ async function executeDeletion(){
   try{
     if(deletionSections[kind])await refresh(deletionSections[kind]);
     else draw();
+    if(kind==="events"&&removed.size&&shareId===selectedHistory)await loadHistory();
     if(modal.open&&removed.size){
       if(detailDemo&&at("demos",detailDemo))demoDetail(detailDemo,false);
       else if(detailRecipient&&at("recipients",detailRecipient))recipientDetail(detailRecipient,false);
@@ -594,27 +595,65 @@ function recipientDetail(id,updateRoute=true){
       button("share-detail","Ver convite",share.id)+deleteControls("recipient-shares",share.id,modeName(share.mode)+" de "+dt(share.created)))).join("")||
       '<p>Nenhum convite foi criado para esta pessoa.</p>')+'</section>');
 }
+const auditDates=new Intl.DateTimeFormat("pt-BR",{dateStyle:"short",timeStyle:"medium"});
+const countryNames=new Intl.DisplayNames(["pt-BR"],{type:"region",fallback:"none"});
+const auditLabels={access:"Convite aberto",session_opened:"Sessão iniciada",session_closed:"Sessão encerrada",
+  play:"Reprodução autorizada",replay:"Nova reprodução autorizada",play_click:"Clique em reproduzir",
+  pause_click:"Clique em pausar",listening:"Escuta registrada",suspicious_activity:"Sinal de atenção"};
+const accessMethods={link:"Link",invite_code:"Código do convite"};
+const loginMethods={fixed:"Código fixo",otp:"Código por e-mail",google:"Conta Google",link:"Acesso direto"};
+const auditReasons={repeated_invalid_credentials:"Várias tentativas de acesso inválidas",session_limit:"Limite de sessões atingido",
+  rate_limit:"Limite de tentativas atingido",invalid_invite_codes:"Várias tentativas de código inválidas"};
+function auditDate(value){
+  const date=new Date(value);
+  return value&&Number.isFinite(date.getTime())?auditDates.format(date):"";
+}
+function listeningTime(seconds){
+  const total=Math.max(0,Math.floor(Number(seconds)||0));
+  const hours=Math.floor(total/3600), minutes=Math.floor(total%3600/60), rest=total%60;
+  return [hours?hours+" h":"",minutes?minutes+" min":"",rest||!total?rest+" s":""].filter(Boolean).join(" ");
+}
 function remoteRows(events,editable=false){
-  const labels={session_opened:"Acesso ao convite",play:"Reprodução iniciada",replay:"Nova reprodução"};
-  return events.map(i=>{
-    const label=labels[i.kind]||"Evento de acesso";
-    const version=i.trackId&&at("versions",i.trackId);
+  return events.map(event=>{
+    const label=auditLabels[event.kind]||"Evento de acesso";
+    const version=event.trackId&&at("versions",event.trackId);
     const track=version&&at("demos",version.demo_id);
-    return row(label,[dt(i.at),track?.title,version?.label].filter(Boolean).join(" · "),
-      editable?deleteControls("events",i.id,label+" de "+dt(i.at)):"");
+    const time=auditDate(event.at), until=auditDate(event.expiresAt);
+    const context=[time,track?.title,version?.label,accessMethods[event.accessMethod],loginMethods[event.loginMethod],
+      event.reason&&(auditReasons[event.reason]||"Acesso bloqueado"),
+      event.listenedSeconds>0?listeningTime(event.listenedSeconds)+" de escuta":"",until?"Válido até "+until:""].filter(Boolean);
+    const country=/^[A-Z]{2}$/.test(event.country||"")?countryNames.of(event.country):null;
+    const location=[event.region,country].filter(Boolean).join(", ");
+    const network=(event.ip||location)?'<details class="audit-network"><summary>Dados da conexão</summary>'+
+      facts([...(event.ip?[["IP",event.ip]]:[]),...(location?[["Localização aproximada",location]]:[])])+'</details>':"";
+    const removal=editable?deleteControls("events",event.id,label+" de "+time):"";
+    return row(label,context.join(" · "),network+removal);
   }).join("")||'<p class="soft">Nenhum evento registrado.</p>';
 }
+function auditOverview(invite,summary){
+  if(!invite||!summary)return "";
+  const expiry=auditDate(invite.expires_at);
+  const expires=expiry?(new Date(invite.expires_at).getTime()<=Date.now()?"Expirado em ":"Até ")+expiry:"Sem expiração";
+  const metrics=[["Aberturas pelo link",summary.linkAccesses],["Aberturas por código",summary.inviteCodeAccesses],
+    ["Sessões iniciadas",summary.sessions],["Reproduções autorizadas",(summary.plays||0)+(summary.replays||0)],
+    ["Cliques em reproduzir",summary.playClicks],["Cliques em pausar",summary.pauseClicks],
+    ["Tempo reportado pelo player",listeningTime(summary.listenedSeconds)],["Sinais de atenção",summary.suspiciousEvents]];
+  return '<section class="audit-overview" aria-labelledby="audit-overview-heading"><div class="audit-overview-head"><div>'+
+    '<h2 id="audit-overview-heading">Atividade do convite</h2><p>'+e(expires)+' · Horário local</p></div>'+
+    button("retry-history","Atualizar")+'</div><dl class="audit-stats">'+metrics.map(([label,value])=>
+      '<div><dt>'+e(label)+'</dt><dd>'+e(value??0)+'</dd></div>').join("")+'</dl></section>';
+}
 function accessHistoryView(){
-  return heading("Atividade administrativa local e eventos de acesso da distribuição.")+
-    '<label>Origem<select id="history-share">'+option("","Estúdio local",!selectedHistory)+state.shares.filter(s=>s.status!=="draft").map(s=>option(s.id,s.recipient+" · "+dt(s.created),s.id===selectedHistory)).join("")+'</select></label>'+
+  return heading("Acompanhe entradas no Studio, convites e reproduções.")+
+    '<label>Origem<select id="history-share">'+option("","Atividade do Studio",!selectedHistory)+state.shares.filter(s=>s.status!=="draft").map(s=>option(s.id,s.recipient+" · "+dt(s.created),s.id===selectedHistory)).join("")+'</select></label>'+
     '<div id="history-results" class="audit">'+historyResults()+'</div>';
 }
 function historyResults(){
   if(!selectedHistory)return deletionBar("history",state.history.length>0)+(state.history.map(h=>
-    row(h.action,dt(h.created),deleteControls("history",h.id,h.action+" de "+dt(h.created)))
+    row(h.action,auditDate(h.created),deleteControls("history",h.id,h.action+" de "+auditDate(h.created)))
   ).join("")||empty(3,"Histórico vazio","As operações do estúdio aparecem aqui."));
   const error=historyError?'<p class="error" role="alert" tabindex="-1">'+e(historyError)+'</p>':"";
-  return deletionBar("events",!!remoteHistory?.events.length)+
+  return auditOverview(at("shares",selectedHistory),remoteHistory?.summary)+deletionBar("events",!!remoteHistory?.events.length)+
     (remoteHistory?remoteRows(remoteHistory.events,true):historyError?"":'<p class="soft" role="status">Consultando distribuição…</p>')+error+
     (remoteHistory?.nextBefore?button("more-history","Eventos anteriores"):historyError&&!remoteHistory?button("retry-history","Tentar novamente"):"");
 }
@@ -1066,9 +1105,9 @@ function shareNeedsEmail(mode){
   return mode==="email"||mode==="google";
 }
 function shareCode(code="",locked=false){
-  return textInput("Código a fornecer ao destinatário","code",code,
-    "type=password required minlength=6 maxlength=64 autocomplete=new-password"+(locked?" readonly":""))+
-    '<p class="share-hint">'+(locked?"A nova tentativa usa o mesmo código do rascunho.":"Use de 6 a 64 caracteres e envie o código por um canal separado do link.")+'</p>';
+  return textInput("Código fixo (opcional)","code",code,
+    "type=password minlength=6 maxlength=64 autocomplete=new-password"+(locked?" readonly":""))+
+    '<p class="share-hint">'+(locked?"A nova tentativa mantém a opção escolhida.":"Deixe em branco para gerar um código ou digite de 6 a 64 caracteres.")+'</p>';
 }
 function shareForm(selected=null, kind="", playlistTitle="", artworkPlaylist=""){
   const hasTracks=state.demos.some(d=>!d.archived && versions(d.id).length);
@@ -1313,7 +1352,7 @@ async function advanceShare(form){
     showShareStep();
     return;
   }
-  if(draft.mode==="code"&&(draft.code.trim()!==draft.code||[...draft.code].length<6)){
+  if(draft.mode==="code"&&draft.code&&(draft.code.trim()!==draft.code||[...draft.code].length<6||[...draft.code].length>64)){
     return shareError(form,"Use um código de 6 a 64 caracteres, sem espaços nas extremidades.");
   }
   draft.pending=true;
@@ -1360,24 +1399,27 @@ function shareDetail(id){
     '<p class="soft">Criado em '+e(dt(s.created))+'</p>'+
     (s.status==="draft"?forms("publish",'<input type="hidden" name="id" value="'+e(id)+'">'+(s.mode==="code"?shareCode():""),"Marcar, validar e publicar"):"")+
     '<div class="actions">'+(s.status==="active"?button("link","Ver link e código",id,"primary"):"")+
+    (s.status!=="draft"?button("manage-history","Ver atividade",id):"")+
     rowMenu(s.recipient,(s.status==="active"||s.status==="draft"?button("confirm-revoke","Revogar",id):"")+deleteButton("shares",id))+'</div></div>');
 }
 function showLink(result,summary){
   shareDraft=null;
   const code=result.inviteCode?.match(/.{4}/g)?.join("-");
   dialog("Convite publicado",'<div class="share-result">'+shareBreadcrumb("Convite publicado")+
-    (summary.mode==="code"?'<p>Envie o código fixo por outro canal.</p>':"")+
     '<div class="share-link"><label>Link do convite<input id="share-url" readonly spellcheck="false" value="'+e(result.url)+'"></label>'+
     button("copy","Copiar link","share-url","primary")+'</div>'+
     (code?'<div class="share-link"><label>Código do convite<input id="share-invite-code" readonly spellcheck="false" value="'+e(code)+'"></label>'+button("copy","Copiar código","share-invite-code")+'</div>':
       '<p>O código está indisponível no momento. Você ainda pode copiar o link.</p>')+
+    (result.fixedCode?'<div class="share-link"><label>Código fixo<input id="share-fixed-code" readonly spellcheck="false" value="'+e(result.fixedCode)+'"></label>'+
+      button("copy","Copiar código fixo","share-fixed-code")+'</div><p class="share-hint">Envie o código fixo por outro canal.</p>':
+      summary.mode==="code"?'<p class="share-hint">O código fixo escolhido manualmente é exibido na publicação.</p>':"")+
     '<a class="share-open-link" href="'+e(result.url)+'" target="_blank" rel="noopener noreferrer">Abrir convite</a><div class="share-copy-feedback" role="status"></div>'+
     '<div class="share-review"><div><h3>'+(summary.kind==="playlist"?e(summary.playlistTitle||"Faixas da playlist"):"Faixa")+'</h3>'+shareTrackList(summary.trackIds)+'</div><div>'+shareFacts(summary)+'</div></div></div>');
   modal.querySelector("#share-url").focus({preventScroll:true});
 }
 async function copyInvite(field){
   const input=modal.querySelector("#"+field),feedback=modal.querySelector(".share-copy-feedback");
-  const label=field==="share-invite-code"?"Código":"Link";
+  const label=field==="share-url"?"Link":field==="share-fixed-code"?"Código fixo":"Código";
   try{
     await navigator.clipboard.writeText(input.value);
     feedback.textContent=label+" copiado.";
@@ -1553,6 +1595,7 @@ document.addEventListener("click",async event=>{
     else if(act==="more-history")await loadHistory(true);
     else if(act==="retry-history")await loadHistory();
     else if(act==="manage-history"){
+      if(modal.open)modal.close();
       selectHistory(id);navigateTo(3);
       await loadHistory();
       root.querySelector('[data-act="toggle-selection"]')?.focus();

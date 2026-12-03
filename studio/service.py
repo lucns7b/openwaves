@@ -1,6 +1,7 @@
 from contextlib import nullcontext
 import datetime as dt
 import hashlib
+import hmac
 import json
 from pathlib import Path
 import re
@@ -401,15 +402,23 @@ class Studio:
 
     def publish(self, data):
         ident = field(data,"id")
+        code = data.get("code", "")
         with self.lock:
             share = self._share(ident)
             if share["status"] == "active":
-                return self.link(data)
+                return self.link(data, manual_code=code)
             if share["status"] != "draft":
                 raise Invalid("O compartilhamento foi revogado.")
-            code = data.get("code", "")
-            if share["mode"] == "code" and (not isinstance(code,str) or not 6 <= len(code) <= 64 or code != code.strip()):
-                raise Invalid("Informe o código de acesso, de 6 a 64 caracteres, sem espaços nas extremidades.")
+            if share["mode"] == "code":
+                if not isinstance(code, str) or (code and not (6 <= len(code) <= 64 and code == code.strip())):
+                    raise Invalid("Use de 6 a 64 caracteres, sem espaços nas extremidades, ou deixe o código fixo em branco.")
+                saved = self.store.rows("SELECT manual_fingerprint FROM share_fixed_codes WHERE share_id=?", (ident,))
+                if saved:
+                    fingerprint = saved[0]["manual_fingerprint"]
+                    if fingerprint is None and code:
+                        raise Invalid("Este convite usa um código fixo gerado. Deixe o campo em branco para continuar.")
+                    if fingerprint is not None and not hmac.compare_digest(fingerprint, self.store.manual_code_fingerprint(ident, code)):
+                        raise Invalid("Digite o código fixo informado na primeira tentativa de publicação.")
             tracks = self.store.rows("""SELECT v.*,d.title,d.description FROM versions v JOIN demos d ON d.id=v.demo_id
                         JOIN share_tracks t ON t.version_id=v.id WHERE t.share_id=? ORDER BY t.position""",(ident,))
             if self.publishing:
@@ -476,18 +485,22 @@ class Studio:
         if share["mode"] in {"email", "google"}:
             request["email"] = share["email"]
         if share["mode"] == "code":
-            request["code"] = code
+            request["code"] = code or self.store.fixed_code(ident)
         with (self.cloud.pipeline() if isinstance(self.cloud, Cloud) else nullcontext(self.cloud.call)) as call:
-            alias = self.upload_package(call, ident, request, files)
+            alias = self.upload_package(call, ident, request, files, automatically_generated=not code)
         with self.store.connect() as db:
             db.execute("UPDATE shares SET status='active' WHERE id=?", (ident,))
             db.execute("INSERT OR REPLACE INTO share_public_aliases VALUES(?,?)", (ident, alias))
             self.store.log(db, "Compartilhamento publicado", ident)
         shutil.rmtree(root, ignore_errors=True)
-        return self.invite_credentials(alias, request["token"], request["inviteCode"])
+        return self.invite_credentials(alias, request["token"], request["inviteCode"], request.get("code"))
 
-    def upload_package(self, call, ident, request, files):
+    def upload_package(self, call, ident, request, files, automatically_generated=False):
         alias = public_alias(call("POST","shares",request))
+        if request.get("mode") == "code":
+            fingerprint = None if automatically_generated else self.store.manual_code_fingerprint(ident, request["code"])
+            with self.store.connect() as db:
+                db.execute("INSERT OR IGNORE INTO share_fixed_codes VALUES(?,?)", (ident, fingerprint))
         for start in range(0,len(files),200):
             batch = files[start:start+200]
             try:
@@ -511,12 +524,21 @@ class Studio:
         call("POST",f"shares/{ident}/publish",{})
         return alias
 
-    def link(self, data):
+    def link(self, data, *, manual_code=None):
         share = self._share(field(data,"id"))
         if share["status"] != "active":
             raise Invalid("O link está disponível após a publicação.")
         ident = share["id"]
         token, code = self.store.token(ident), self.store.invite_code(ident)
+        fixed_code = None
+        if share["mode"] == "code":
+            saved = self.store.rows("SELECT manual_fingerprint FROM share_fixed_codes WHERE share_id=?", (ident,))
+            if saved:
+                fingerprint = saved[0]["manual_fingerprint"]
+                if fingerprint is None:
+                    fixed_code = self.store.fixed_code(ident)
+                elif isinstance(manual_code, str) and hmac.compare_digest(fingerprint, self.store.manual_code_fingerprint(ident, manual_code)):
+                    fixed_code = manual_code
         try:
             result = self.cloud.call("POST", f"shares/{ident}/invite-code", {"token": token, "inviteCode": code})
             alias = public_alias(result)
@@ -524,13 +546,16 @@ class Studio:
             saved = self.store.rows("SELECT alias FROM share_public_aliases WHERE share_id=?", (ident,))
             if not saved:
                 raise
-            return self.invite_credentials(saved[0]["alias"], token, None)
+            return self.invite_credentials(saved[0]["alias"], token, None, fixed_code)
         with self.store.connect() as db:
             db.execute("INSERT OR REPLACE INTO share_public_aliases VALUES(?,?)", (ident, alias))
-        return self.invite_credentials(alias, token, code if result.get("registered") is True else None)
+        return self.invite_credentials(alias, token, code if result.get("registered") is True else None, fixed_code)
 
-    def invite_credentials(self, alias, token, code):
-        return {"url": self.cloud.listener + "/listen/" + alias + "#" + token, "inviteCode": code}
+    def invite_credentials(self, alias, token, code, fixed_code=None):
+        result = {"url": self.cloud.listener + "/listen/" + alias + "#" + token, "inviteCode": code}
+        if fixed_code is not None:
+            result["fixedCode"] = fixed_code
+        return result
 
     def revoke(self, data):
         with self.lock, self.store.connect() as db:
