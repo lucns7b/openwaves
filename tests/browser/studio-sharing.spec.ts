@@ -2,6 +2,36 @@ import { expect, test } from '@playwright/test'
 
 const studioURL = process.env.OPENWAVES_STUDIO_URL || 'http://localhost:8765'
 
+test('gera uma cópia por destino e mostra o download no registro', async ({page})=>{
+  const track={id:'track',title:'Margem',archived:0}
+  const version={id:'version',demo_id:track.id,label:'v1',duration:82}
+  const copies: Array<{id:string,title:string,label:string,destination:string,created:string}>=[]
+  const copyURL=/\/api\/marked-copies\/[^/]+\/download$/
+  await page.route('**/api/state',route=>route.fulfill({json:{
+    csrf:'fixture',settings:{brand:'SUNSE7'},demos:[track],versions:[version],
+    playlists:[],playlistItems:[],recipients:[],shares:[],shareTracks:[],history:[],
+  }}))
+  await page.route('**/api/marked-copies',route=>{
+    if(route.request().method()==='GET')return route.fulfill({json:{items:copies,next:null}})
+    const data=route.request().postDataJSON()
+    expect(data.version).toBe(version.id)
+    copies.push({id:data.id,destination:data.destination,title:track.title,label:version.label,created:new Date().toISOString()})
+    return route.fulfill({json:{id:data.id,status:'processing'}})
+  })
+  await page.route('**/api/marked-copies/*/status',route=>route.fulfill({json:{id:copies[0].id,status:'ready'}}))
+  await page.goto(studioURL)
+  await page.locator('.demo-row .row-menu > summary').click()
+  await page.getByRole('button',{name:'Gerar cópia rastreável'}).click()
+  const dialog=page.locator('#dialog')
+  await dialog.getByLabel('Destino').fill('SoundCloud')
+  await dialog.getByRole('button',{name:'Gerar cópia WAV'}).click()
+  await expect(dialog.getByRole('heading',{name:'Cópia pronta'})).toBeVisible()
+  await expect(dialog.getByRole('link',{name:'Baixar WAV'})).toHaveAttribute('href',copyURL)
+  await dialog.getByRole('button',{name:'Ver cópias rastreáveis'}).click()
+  await expect(dialog.getByText('SoundCloud',{exact:true})).toBeVisible()
+  await expect(dialog.getByRole('link',{name:'Baixar WAV'})).toHaveAttribute('href',copyURL)
+})
+
 test('organiza as ações por item e permite editar sem sair da biblioteca', async ({ page }) => {
   const track={id:'track',title:'Margem',description:'',archived:0}
   const archived={id:'archived',title:'Horizonte',description:'',archived:1}

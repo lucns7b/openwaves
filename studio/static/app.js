@@ -537,6 +537,7 @@ function trackActions(track,version,includeVersions=true){
   return button("edit-track","Editar faixa",track.id)+
     (includeVersions?button("detail","Versões e detalhes",track.id):"")+
     (version&&!track.archived?button("share-track","Compartilhar",version.id):"")+
+    (version?button("marked-copy-new","Gerar cópia rastreável",track.id):"")+
     button("artwork","Capa da faixa","track/"+track.id)+
     button("archive",track.archived?"Restaurar faixa":"Arquivar faixa",track.id)+deleteButton("demos",track.id);
 }
@@ -708,16 +709,18 @@ function historyResults(){
     (remoteHistory?.nextBefore?button("more-history","Eventos anteriores"):historyError&&!remoteHistory?button("retry-history","Tentar novamente"):"");
 }
 function forensics(){
-  let out=heading("Compare a marca de uma gravação com os convites emitidos.")+
+  let out=heading("Identifique convites e cópias rastreáveis a partir de uma gravação.",button("marked-copy-list","Cópias rastreáveis"))+
     forms("investigate",fileInput+'<label class="check"><input type="checkbox" name="speed"> Verificar alterações de velocidade</label><small>Ative esta opção se a gravação parecer acelerada ou mais lenta. A análise pode demorar mais.</small>',"Analisar arquivo");
   if(!report)return out;
   const labels={match:"Correspondência válida",no_mark:"Nenhuma marca detectada",inconclusive:"Resultado inconclusivo"};
   out+='<section class="section report"><h2>'+labels[report.status]+'</h2>'+facts([["Marcas detectadas",report.candidates.length]]);
   if(report.status==="inconclusive")out+='<p class="soft">O detector não conseguiu associar o sinal com segurança. Se possível, analise um trecho mais longo ou confira alterações de velocidade.</p>';
   for(const m of report.matches){
-    out+=facts([["Gravação",m.title+" · "+m.label],["Destinatário",m.recipient],["Modalidade",modeName(m.mode)],["Criação",dt(m.created)]])+
-      '<details><summary>Histórico de acesso</summary>'+button("manage-history","Gerenciar no histórico",m.share_id)+
-      (m.events?remoteRows(m.events):'<p class="soft">Distribuição indisponível.</p>')+'</details>';
+    const recording=["Gravação",m.title+" · "+m.label];
+    out+=m.destination?facts([recording,["Destino da cópia",m.destination],["Criação",dt(m.created)]])
+      :facts([recording,["Destinatário",m.recipient],["Modalidade",modeName(m.mode)],["Criação",dt(m.created)]])+
+        '<details><summary>Histórico de acesso</summary>'+button("manage-history","Gerenciar no histórico",m.share_id)+
+        (m.events?remoteRows(m.events):'<p class="soft">Distribuição indisponível.</p>')+'</details>';
   }
   return out+'<p class="soft">A correspondência identifica a cópia emitida. A autoria do vazamento exige outras evidências.</p></section>';
 }
@@ -1091,6 +1094,34 @@ function trackEditForm(id){
   dialog("Editar faixa",forms("track-edit",'<input type="hidden" name="id" value="'+e(id)+'">'+
     textInput("Título","title",track.title,"required maxlength=180")+
     '<label>Descrição (opcional)<textarea name="description" maxlength="1500" rows="4">'+e(track.description||"")+'</textarea></label>',"Salvar alterações"));
+}
+function markedCopyForm(trackId, preferredVersion){
+  const tracks=trackId?[at("demos",trackId)].filter(Boolean):state.demos;
+  const groups=tracks.map(track=>{
+    const list=versions(track.id);
+    const preferred=preferredVersion||primaryVersion(track,list)?.id;
+    return list.length?'<optgroup label="'+e(track.title)+'">'+list.map(v=>
+      option(v.id,track.title+" · "+v.label,!!trackId&&v.id===preferred)).join("")+'</optgroup>':"";
+  }).join("");
+  if(!groups){
+    dialog("Gerar cópia rastreável",'<p>Importe o áudio que você quer marcar.</p>',button("marked-copy-import","Importar faixa","","primary"));
+    return;
+  }
+  dialog("Gerar cópia rastreável",forms("marked-copies",
+    '<input type="hidden" name="id" value="'+crypto.randomUUID()+'">'+
+    '<label>Faixa e versão<select name="version" required>'+(!trackId?option("","Selecione uma versão",true):"")+groups+'</select></label>'+
+    textInput("Destino","destination","","required maxlength=180 placeholder=\"SoundCloud ou nome do estúdio\"")+
+    '<small>A cópia fica disponível em Rastreamento assim que a marca for validada.</small>',"Gerar cópia WAV"));
+}
+const markedCopyDownload = id => '<a class="button-link" href="/api/marked-copies/'+e(id)+'/download">Baixar WAV</a>';
+async function markedCopyList(before){
+  const page=await api("marked-copies"+(before?"/"+encodeURIComponent(before)+"/older":""));
+  dialog("Cópias rastreáveis",
+    page.items.length?page.items.map(item=>row(item.destination,item.title+" · "+item.label+" · "+dt(item.created),markedCopyDownload(item.id))).join("")+
+      (page.next?button("marked-copy-list","Cópias anteriores",page.next):""):'<p>Nenhuma cópia rastreável registrada.</p>',
+    (before?button("marked-copy-list","Mais recentes"):"")+
+    button("marked-copy-import","Importar faixa")+
+    (state.versions.length?button("marked-copy-new","Gerar cópia rastreável","","primary"):""));
 }
 function recipientForm(id){
   const recipient=id?at("recipients",id):null;
@@ -1675,6 +1706,9 @@ document.addEventListener("click",async event=>{
     else if(act==="set-primary")await selectPrincipal(id);
     else if(act==="detail"){selectingVersions=false;deletionSelection("versions").clear();selectionAnchors.delete("versions");demoDetail(id);}
     else if(act==="edit-track")trackEditForm(id);
+    else if(act==="marked-copy-new")markedCopyForm(id);
+    else if(act==="marked-copy-list")await markedCopyList(id);
+    else if(act==="marked-copy-import")importForm("","marked-copy");
     else if(act==="new-recipient")recipientForm();
     else if(act==="edit-recipient")recipientForm(id);
     else if(act==="recipient-detail")recipientDetail(id);
@@ -1773,8 +1807,8 @@ document.addEventListener("submit",async event=>{
   const submit=f.querySelector("button.primary"),err=f.querySelector(".error"),busy=f.querySelector(".busy");
   const resume=operation==="import"?f.dataset.resume:"";
   if(submit.disabled)return;
-  if(resume)f.setAttribute("aria-busy","true");
-  submit.disabled=true;err.textContent="";busy.textContent=({publish:shareProcessing,import:"Importando e analisando o áudio…",investigate:"Analisando o arquivo…"}[operation]||"");
+  if(resume||operation==="marked-copies")f.setAttribute("aria-busy","true");
+  submit.disabled=true;err.textContent="";busy.textContent=({publish:shareProcessing,import:"Importando e analisando o áudio…",investigate:"Analisando o arquivo…","marked-copies":"Aplicando e validando a marca…"}[operation]||"");
   try{
     if(operation==="artwork"){
       const file=raw.get("file");
@@ -1797,6 +1831,16 @@ document.addEventListener("submit",async event=>{
     }
     if(operation==="login")csrf=result.csrf;
     if(operation==="investigate")report=result;
+    if(operation==="marked-copies"){
+      while(result.status==="processing"&&modal.open&&modal.contains(f)){
+        await new Promise(resolve=>setTimeout(resolve,1200));
+        result=await api("marked-copies/"+encodeURIComponent(result.id)+"/status");
+      }
+      if(!modal.open||!modal.contains(f))return;
+      if(result.status!=="ready")throw new Error(result.error||"Não foi possível gerar a cópia.");
+      dialog("Cópia pronta",facts([["Destino",data.destination]]),button("marked-copy-list","Ver cópias rastreáveis")+markedCopyDownload(result.id));
+      return;
+    }
     if(resume){
       if(!modal.open||!modal.contains(f))return;
       await refresh(mutationSections.import);
@@ -1804,6 +1848,7 @@ document.addEventListener("submit",async event=>{
       const imported=at("versions",result.id);
       if(!imported)throw new Error("A faixa foi importada. Atualize a página para localizá-la.");
       if(resume==="share")shareForm([imported.id],"track");
+      else if(resume==="marked-copy")markedCopyForm(imported.demo_id,imported.id);
       else playlistForm(f.dataset.playlist,imported.demo_id);
       return;
     }

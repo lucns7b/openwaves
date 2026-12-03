@@ -59,7 +59,7 @@ def credentials(home):
 class Store:
     def __init__(self, home):
         self.home = private_path(home)
-        for sub in ("", "originals", "keys", "temp"):
+        for sub in ("", "originals", "keys", "temp", "marked-copies"):
             (self.home / sub).mkdir(parents=True, exist_ok=True, mode=0o700)
         self.database = self.home / "studio.sqlite3"
         if self.database.exists() and not all((self.home / name).is_file() for name in ("admin-login.txt","keys/links.hex")):

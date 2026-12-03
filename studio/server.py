@@ -9,16 +9,17 @@ import os
 import re
 from pathlib import Path
 import secrets
+import shutil
 import sqlite3
 import tempfile
 import threading
 import time
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from .backup import backup
 from .artwork import MAX_UPLOAD
 from .cloud import Offline
-from .service import AUDIO_TYPES
+from .service import AUDIO_TYPES, field
 from .store import Invalid, PACKAGE, uid
 
 COOKIE_NAME = "__Host-owstudio"
@@ -61,6 +62,8 @@ class LocalServer(ThreadingHTTPServer):
         self.guard = threading.Lock()
         self.uploads = threading.BoundedSemaphore(2)
         self.preview_lock = threading.Lock()
+        self.copy_guard = threading.Lock()
+        self.copy_job = None
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -341,6 +344,18 @@ class Handler(BaseHTTPRequestHandler):
             if preview:
                 self.preview(preview[1])
                 return
+            if path == "/api/marked-copies":
+                self.reply(200,studio.marked_copies())
+                return
+            copies = re.fullmatch(r"/api/marked-copies/([a-f0-9-]{36})/(download|older|status)", path)
+            if copies:
+                if copies[2] == "older":
+                    self.reply(200,studio.marked_copies(copies[1]))
+                elif copies[2] == "status":
+                    self.reply(200,self.marked_copy_status(copies[1]))
+                else:
+                    self.marked_copy_download(copies[1])
+                return
             if path == "/api/state":
                 if self.access_csrf:
                     self.record_google_login()
@@ -388,6 +403,8 @@ class Handler(BaseHTTPRequestHandler):
                 raise Invalid("Selecione uma imagem para enviar.")
         elif path in ("/api/import","/api/investigate"):
             result = self.upload(path)
+        elif path == "/api/marked-copies":
+            result = self.start_marked_copy(self.data())
         elif path == "/api/backup":
             self.data()
             with studio.lock:
@@ -405,6 +422,68 @@ class Handler(BaseHTTPRequestHandler):
                 raise RequestError(404,"Operação desconhecida.")
             result = action(self.data())
         self.reply(200,result)
+
+    def start_marked_copy(self, data):
+        studio = self.server.studio
+        ident = field(data, "id", 36)
+        spec = (field(data, "version", 36), field(data, "destination"))
+        studio.copy_path(ident)
+        with self.server.copy_guard:
+            rows = studio.store.rows("SELECT version_id,destination FROM marked_copies WHERE id=?", (ident,))
+            if rows:
+                if tuple(rows[0].values()) != spec:
+                    raise Invalid("Esta solicitação já foi usada para outra cópia.")
+                return {"id": ident, "status": "ready"}
+            current = self.server.copy_job
+            if current and current["status"] == "processing":
+                if (current["id"],current["spec"]) == (ident,spec):
+                    return {"id": ident, "status": "processing"}
+                raise RequestError(429, "Há uma cópia em processamento. Aguarde e tente novamente.")
+            job = {"id": ident, "spec": spec, "status": "processing"}
+            self.server.copy_job = job
+
+        def render():
+            try:
+                studio.export_copy({"id":ident, "version":spec[0], "destination":spec[1]})
+            except (Invalid, RuntimeError) as error:
+                outcome = {"status":"failed","error":str(error)[:900]}
+            except Exception:
+                outcome = {"status":"failed","error":"Não foi possível gerar a cópia. Confira o armazenamento e tente novamente."}
+            else:
+                outcome = {"status":"ready"}
+            with self.server.copy_guard:
+                job.update(outcome)
+
+        threading.Thread(target=render, name="marked-copy", daemon=True).start()
+        return {"id":ident,"status":"processing"}
+
+    def marked_copy_status(self, ident):
+        with self.server.copy_guard:
+            job = self.server.copy_job
+            if job and job["id"] == ident:
+                return {key:job[key] for key in ("id","status","error") if key in job}
+            if self.server.studio.store.rows("SELECT 1 FROM marked_copies WHERE id=?", (ident,)):
+                return {"id":ident,"status":"ready"}
+        raise RequestError(404, "A geração foi interrompida. Tente novamente.")
+
+    def marked_copy_download(self, ident):
+        studio = self.server.studio
+        info = studio.store.one("SELECT title,destination FROM marked_copies WHERE id=?", (ident,))
+        try:
+            file = studio.copy_path(ident).open("rb")
+        except FileNotFoundError:
+            raise RequestError(404, "O arquivo desta cópia não está disponível no armazenamento.") from None
+        with file:
+            name = quote(f"{info['title']} - {info['destination']}.wav".replace("/", "-").replace("\\", "-"), safe="")
+            self.send_response(200)
+            self.send_header("Content-Type", "audio/wav")
+            self.send_header("Content-Disposition", f"attachment; filename=copia-rastreavel.wav; filename*=UTF-8''{name}")
+            self.send_header("Content-Length", str(os.fstat(file.fileno()).st_size))
+            self.send_header("Cache-Control", "private, no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+            self.end_headers()
+            shutil.copyfileobj(file, self.wfile, 65536)
 
     def preview(self, version):
         studio = self.server.studio

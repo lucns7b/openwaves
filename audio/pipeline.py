@@ -114,12 +114,12 @@ def initialize_keys(key_dir):
                 src.rename(dst)
 
 
-def payload_id(key_dir, version_id, share_id):
+def payload_id(key_dir, version_id, share_id, *, domain=b"OpenWaves:watermark:v1\x00"):
     secret, _ = private_keys(key_dir)
     key = secret.read_bytes()
     if len(key) != 32:
         raise ValueError("Chave HMAC inválida.")
-    message = b"OpenWaves:watermark:v1\x00" + uuid.UUID(str(version_id)).bytes + uuid.UUID(str(share_id)).bytes
+    message = domain + uuid.UUID(str(version_id)).bytes + uuid.UUID(str(share_id)).bytes
     return hmac.digest(key, message, "sha256")[:16].hex()
 
 
@@ -179,6 +179,16 @@ def detect(source, key_dir, speed=False):
     except (OSError, RuntimeError, ValueError, KeyError) as exc:
         return {"sha256": digest, "candidates": [], "raw": str(exc), "status": "inconclusive"}
     return {"sha256": digest, **report}
+
+def export_marked(source, target, key_dir, version_id, copy_id, *, engine: Watermarker = ENGINE):
+    payload = payload_id(key_dir, version_id, copy_id, domain=b"OpenWaves:export:v1\x00")
+    _, key = private_keys(key_dir)
+    pcm = target.parent / "unmarked.wav"
+    decode(source, pcm)
+    engine.embed(pcm, target, key, payload, 10)
+    if payload not in engine.read(target, key, False)["candidates"]:
+        raise RuntimeError("A marca não foi confirmada na cópia. Tente uma versão mais longa.")
+    return payload
 
 
 def render(source, output_dir, key_dir, version_id, share_id, *, engine: Watermarker = ENGINE):

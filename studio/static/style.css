@@ -879,6 +879,18 @@ dialog .modal-header.topline {
 }
 .modal-footer { position: relative; z-index: 7; border-top: 1px solid var(--rule); }
 .modal-footer.actions { justify-content: flex-end; flex-wrap: wrap; }
+.button-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
+  padding: 0 12px;
+  border-radius: var(--radius);
+  background: var(--white);
+  color: var(--bg-deep);
+  font-size: 13px;
+  font-weight: 600;
+}
+.button-link:hover { text-decoration: underline; }
 .playlist-detail { margin: 0; padding-inline-start: 1.5em; }
 dialog .topline { margin-bottom: 18px; flex-wrap: nowrap; }
 dialog .topline > :not(button),

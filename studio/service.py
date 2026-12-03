@@ -3,6 +3,7 @@ import datetime as dt
 import hashlib
 import hmac
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -18,6 +19,7 @@ from .store import Invalid, Store, now, uid
 AUDIO_TYPES = {".wav", ".flac", ".mp3", ".aif", ".aiff", ".ogg", ".opus", ".m4a", ".aac"}
 ARTWORK_TABLES = {"track":"track_artwork", "playlist":"playlist_artwork"}
 PUBLIC_ALIAS = re.compile(r"(?=[a-z0-9-]{8,71}$)[a-z0-9]+(?:-[a-z0-9]+)*-[0-9a-f]{6}")
+COPY_ID = re.compile(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}")
 
 
 def public_alias(response):
@@ -71,6 +73,7 @@ class Studio:
         self.media = media or Media()
         self.lock = threading.RLock()
         self.publishing = None
+        self.export_lock = threading.Lock()
         self.history_lock = threading.Lock()
         self.next_history_prune = time.monotonic() + 3600
 
@@ -484,7 +487,8 @@ class Studio:
         root = self.store.home / "packages" / ident
         root.mkdir(parents=True,exist_ok=True,mode=0o700)
         key_dir = self.store.home / "keys"
-        self.media.initialize_keys(key_dir)
+        with self.lock:
+            self.media.initialize_keys(key_dir)
         metadata = []
         files = []
         for track in tracks:
@@ -628,6 +632,64 @@ class Studio:
         query = "?before=" + str(before) if before else ""
         return self.cloud.call("GET","shares/" + share["id"] + "/events" + query)
 
+    def marked_copies(self, before=None):
+        if before:
+            cursor = self.store.one("SELECT created,id FROM marked_copies WHERE id=?", (before,))
+            condition, args = "WHERE (created,id)<(?,?)", (cursor["created"], cursor["id"])
+        else:
+            condition, args = "", ()
+        rows = self.store.rows(f"""SELECT id,title,label,destination,created FROM marked_copies
+            {condition} ORDER BY created DESC,id DESC LIMIT 26""", args)
+        return {"items": rows[:25], "next": rows[24]["id"] if len(rows) > 25 else None}
+
+    def copy_path(self, ident):
+        if not COPY_ID.fullmatch(ident):
+            raise Invalid("Cópia inválida.")
+        return self.store.home / "marked-copies" / (ident + ".wav")
+
+    def export_copy(self, data):
+        ident = field(data, "id", 36)
+        version = field(data, "version", 36)
+        destination = field(data, "destination")
+        final = self.copy_path(ident)
+        if not self.export_lock.acquire(blocking=False):
+            raise Invalid("Há uma cópia em processamento. Aguarde e tente novamente.")
+        try:
+            previous = self.store.rows("SELECT version_id,destination FROM marked_copies WHERE id=?", (ident,))
+            if previous:
+                if (previous[0]["version_id"], previous[0]["destination"]) != (version, destination):
+                    raise Invalid("Esta solicitação já foi usada para outra cópia.")
+                return {"id": ident}
+            key_dir = self.store.home / "keys"
+            with tempfile.TemporaryDirectory(dir=final.parent, prefix=".render-") as scratch:
+                folder = Path(scratch)
+                with self.lock:
+                    track = self.store.one("""SELECT v.id,v.label,v.suffix,v.sha256,d.title
+                        FROM versions v JOIN demos d ON d.id=v.demo_id WHERE v.id=?""", (version,))
+                    source = folder / ("source" + track["suffix"])
+                    os.link(self.store.home / "originals" / (track["id"] + track["suffix"]), source)
+                    self.media.initialize_keys(key_dir)
+                with source.open("rb") as original:
+                    if hashlib.file_digest(original, "sha256").hexdigest() != track["sha256"]:
+                        raise Invalid("O original diverge do SHA-256 da importação. Restaure uma cópia íntegra.")
+                ready = folder / "marked.wav"
+                watermark = self.media.export_marked(source, ready, key_dir, version, ident)
+                with ready.open("rb") as stream:
+                    digest = hashlib.file_digest(stream, "sha256").hexdigest()
+                with self.lock:
+                    try:
+                        with self.store.connect() as db:
+                            db.execute("""INSERT INTO marked_copies(id,version_id,title,label,destination,created,watermark,sha256)
+                                VALUES(?,?,?,?,?,?,?,?)""",
+                                (ident,version,track["title"],track["label"],destination,now(),watermark,digest))
+                            ready.replace(final)
+                    except BaseException:
+                        final.unlink(missing_ok=True)
+                        raise
+            return {"id": ident}
+        finally:
+            self.export_lock.release()
+
     def investigate(self, source, speed):
         report = self.media.detect(source,self.store.home / "keys",speed=speed)
         candidates = list(dict.fromkeys(report["candidates"]))
@@ -636,7 +698,10 @@ class Studio:
                 JOIN versions v ON v.id=t.version_id JOIN demos d ON d.id=v.demo_id
                 JOIN json_each(?) candidate ON t.watermark=candidate.value ORDER BY candidate.key""",
                 (json.dumps(candidates),)) if candidates else []
-        status = "match" if len(matches) == 1 and report["status"] == "candidates" else (
+        copies = self.store.rows("""SELECT m.title,m.label,m.destination,m.created
+            FROM marked_copies m JOIN json_each(?) candidate ON m.watermark=candidate.value
+            ORDER BY candidate.key""", (json.dumps(candidates),)) if candidates else []
+        status = "match" if len(matches) + len(copies) == 1 and report["status"] == "candidates" else (
             "no_mark" if not candidates and report["status"] == "no_mark" else "inconclusive")
         for match in matches:
             try:
@@ -645,4 +710,4 @@ class Studio:
                 match["events"] = None
         with self.store.connect() as db:
             self.store.log(db, "Análise forense", report["sha256"])
-        return {"status":status,"sha256":report["sha256"],"raw":report["raw"],"matches":matches,"candidates":candidates}
+        return {"status":status,"sha256":report["sha256"],"raw":report["raw"],"matches":matches + copies,"candidates":candidates}

@@ -16,7 +16,7 @@ def acceptable(name):
     return (name == path.as_posix() and not path.is_absolute() and ".." not in path.parts and
             not any(c in name for c in ("\\",":","\0")) and
             (name in {"studio.sqlite3","admin-login.txt"} or
-             (len(path.parts)>1 and path.parts[0] in {"keys","originals","packages"})))
+             (len(path.parts)>1 and path.parts[0] in {"keys","originals","packages","marked-copies"})))
 
 
 @contextlib.contextmanager
@@ -58,6 +58,13 @@ def backup(store,destination):
                             raise Invalid("O backup encontrou um vínculo simbólico nos dados.")
                         if path.is_file():
                             z.write(path,path.relative_to(store.home).as_posix())
+                with contextlib.closing(sqlite3.connect(snapshot)) as db:
+                    for (ident,) in db.execute("SELECT id FROM marked_copies"):
+                        name = f"marked-copies/{ident}.wav"
+                        path = store.home / name
+                        if path.is_symlink() or not path.resolve().is_relative_to(store.home / "marked-copies"):
+                            raise Invalid("O backup encontrou um vínculo simbólico nos dados.")
+                        z.write(path, name)
         return destination
     except BaseException:
         if created:
@@ -92,7 +99,9 @@ def restore(archive,home):
             if (db.execute("PRAGMA integrity_check").fetchone()[0] != "ok" or db.execute("PRAGMA foreign_key_check").fetchone()
                     or db.execute("PRAGMA user_version").fetchone()[0] not in (1, 2)):
                 raise Invalid("O banco recuperado não passou na verificação de integridade.")
-            if db.execute("SELECT 1 FROM share_tracks WHERE watermark IS NOT NULL LIMIT 1").fetchone():
+            copies_table = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='marked_copies'").fetchone()
+            copies = db.execute("SELECT id,sha256 FROM marked_copies").fetchall() if copies_table else []
+            if copies or db.execute("SELECT 1 FROM share_tracks WHERE watermark IS NOT NULL LIMIT 1").fetchone():
                 if not {"keys/payload-hmac.key", "keys/audiowmark.key"} <= names:
                     raise Invalid("O backup não contém as chaves das cópias marcadas.")
             for version,suffix,digest in db.execute("SELECT id,suffix,sha256 FROM versions"):
@@ -102,4 +111,11 @@ def restore(archive,home):
                 with path.open("rb") as original:
                     if hashlib.file_digest(original, "sha256").hexdigest() != digest:
                         raise Invalid("O SHA-256 de um original diverge do catálogo.")
+            for ident, digest in copies:
+                path = stage / "marked-copies" / (ident + ".wav")
+                if not path.resolve().is_relative_to(stage / "marked-copies") or not path.is_file():
+                    raise Invalid("O backup não contém todas as cópias rastreáveis.")
+                with path.open("rb") as marked:
+                    if hashlib.file_digest(marked, "sha256").hexdigest() != digest:
+                        raise Invalid("O SHA-256 de uma cópia rastreável diverge do catálogo.")
         stage.rename(home)

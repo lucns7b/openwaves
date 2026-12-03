@@ -23,6 +23,43 @@ class StudioTests(unittest.TestCase):
         self.addCleanup(self.directory.cleanup)
         self.root = Path(self.directory.name)
 
+    def test_marked_copies_keep_distinct_destinations_and_survive_catalog_deletion(self):
+        media = Mock()
+        media.inspect_audio.return_value = {"sha256":hashlib.sha256(b"original").hexdigest(),"duration":82,"peaks":[]}
+        def export_marked(source, target, keys, version, copy):
+            self.assertEqual(source.read_bytes(), b"original")
+            target.write_bytes(b"marked WAV")
+            return copy.replace("-", "")
+        media.export_marked.side_effect = export_marked
+        studio = Studio(self.root / "live", cloud=Mock(), media=media)
+        source = self.root / "track.wav"
+        source.write_bytes(b"original")
+        version = studio.import_audio(source, {"title":"Margem","label":"v1"})["id"]
+        spec = {"id":str(uuid4()),"version":version,"destination":"SoundCloud"}
+        first = studio.export_copy(spec)
+        self.assertEqual(studio.export_copy(spec), first)
+        second = studio.export_copy({**spec,"id":str(uuid4()),"destination":"Estúdio X"})
+        self.assertNotEqual(first["id"], second["id"])
+        self.assertEqual(media.export_marked.call_count, 2)
+        with self.assertRaises(Invalid):
+            studio.export_copy({**spec,"destination":"Outro destino"})
+        report = {"sha256":"fixture","candidates":[first["id"].replace("-", "")],"raw":"","status":"candidates"}
+        media.detect.return_value = report
+        with studio.store.connect() as db:
+            db.execute("DELETE FROM demos")
+        found = studio.investigate(self.root / "evidence.wav", False)
+        self.assertEqual(found["status"], "match")
+        self.assertEqual([(m["destination"],m["title"],m["label"]) for m in found["matches"]],
+                         [("SoundCloud","Margem","v1")])
+        self.assertEqual(studio.copy_path(first["id"]).read_bytes(), b"marked WAV")
+        studio.cloud.call.assert_not_called()
+        for key in ("payload-hmac.key","audiowmark.key"):
+            (studio.store.home / "keys" / key).write_bytes(b"fixture")
+        archive = backup(studio.store, self.root / "marked.zip")
+        restored = self.root / "restored"
+        restore(archive, restored)
+        self.assertEqual(Studio(restored, cloud=Mock()).copy_path(first["id"]).read_bytes(), b"marked WAV")
+
     def test_access_session_uses_the_public_origin_and_sign_out(self):
         studio = Studio(self.root / "live", cloud=Mock())
         proof = self.root / "studio-proof"

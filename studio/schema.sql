@@ -11,6 +11,17 @@ CREATE TABLE IF NOT EXISTS shares(id TEXT PRIMARY KEY,workspace TEXT NOT NULL DE
 CREATE TABLE IF NOT EXISTS share_tracks(share_id TEXT REFERENCES shares(id),version_id TEXT REFERENCES versions(id),position INTEGER NOT NULL,watermark TEXT UNIQUE,PRIMARY KEY(share_id,version_id));
 CREATE TABLE IF NOT EXISTS share_public_aliases(share_id TEXT PRIMARY KEY REFERENCES shares(id) ON DELETE CASCADE,alias TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS share_fixed_codes(share_id TEXT PRIMARY KEY REFERENCES shares(id) ON DELETE CASCADE,manual_fingerprint BLOB);
+CREATE TABLE IF NOT EXISTS marked_copies (
+    id TEXT PRIMARY KEY,
+    version_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    label TEXT NOT NULL,
+    destination TEXT NOT NULL,
+    created TEXT NOT NULL,
+    watermark TEXT NOT NULL UNIQUE,
+    sha256 TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS marked_copies_by_date ON marked_copies(created DESC,id DESC);
 CREATE TABLE IF NOT EXISTS history(id INTEGER PRIMARY KEY AUTOINCREMENT,action TEXT NOT NULL,resource TEXT NOT NULL,created TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS shares_by_recipient ON shares(recipient_id);
 CREATE INDEX IF NOT EXISTS share_tracks_by_version ON share_tracks(version_id);
