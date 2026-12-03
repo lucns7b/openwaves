@@ -943,6 +943,9 @@ body:has(#navigation[open]) { overflow: hidden; }
 .login-box p { margin: 10px 0 24px; color: var(--text-dim); font-size: 13.5px; line-height: 1.55; }
 .login-box .form { gap: 16px; }
 .login-box button.primary { width: 100%; min-height: 42px; }
+.studio-policies { display: flex; flex-wrap: wrap; gap: 2px 12px; margin-top: 10px; }
+.studio-policies a { display: inline-flex; min-height: 28px; align-items: center; padding: 2px 0; color: var(--muted); font-size: 12px; }
+.studio-policies a:hover { color: var(--white); text-decoration: underline; text-underline-offset: 3px; }
 
 /* ==================== STATUS, ERRORS & TOAST ==================== */
 #notice:empty { display: none; }

@@ -332,6 +332,7 @@ function throwPlayError(limit:boolean): never {
   requireValue(false,409,limit?'play_limit':'grant_unavailable')
 }
 rooms.post('/:id/tracks/:track/activity',async c=>{
+  if (c.req.header('X-OpenWaves-Playback-Metrics')!=='enabled') return c.json({ok:true})
   const {track} = c.req.param()
   const id = c.var.roomId
   requireValue(uuid.test(track),404,'track_unavailable')

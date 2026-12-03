@@ -7,8 +7,10 @@ import {
 import { brand } from './brand'
 import { GoogleIcon, Icon } from './Icon'
 import { Player } from './Player'
+import { LegalLinks, LegalPage, legalPath } from './legal'
 import './style.css'
 
+const documentPage = legalPath(location.pathname)
 const route = /^\/listen\/((?=[a-z0-9-]{8,71}\/?$)[a-z0-9]+(?:-[a-z0-9]+)*-[0-9a-f]{6}|[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12})\/?$/i
 const id = location.pathname.match(route)?.[1]
 const path = '/api/rooms/' + id
@@ -37,7 +39,7 @@ const retained = id && entryInvite?.id === id && entryInvite.expires > Date.now(
 const incoming = fragment || (id && !retained ? readGoogleInvite() : '')
 const pendingInvite = incoming ? { id, token: incoming, expires: Date.now() + 15 * 60_000 } : retained
 let invitation = pendingInvite?.token || ''
-if (location.hash || googleResult || incoming || (entryInvite && !retained)) {
+if (!documentPage && (location.hash || googleResult || incoming || (entryInvite && !retained))) {
   history.replaceState(pendingInvite ? { openwavesInvite: pendingInvite } : null, '', location.pathname)
 }
 
@@ -313,13 +315,14 @@ function App() {
           </div>}
           <details className="access-privacy">
             <summary>Dados de acesso</summary>
-            <p>O Studio registra entradas, uso do player e sinais de abuso. A conexão pode informar o IP e a localização aproximada.</p>
+            <p>O Studio registra entradas, autorizações de reprodução e sinais de abuso. Confira o <a href="/privacidade" target="_blank" rel="noopener">aviso de privacidade</a>.</p>
           </details>
         </section>}
       </div>
       {room && <Details access={room}/>}
     </main>
+    <footer className="legal-footer"><LegalLinks newTab={!!id}/></footer>
   </div>
 }
 
-createRoot(document.getElementById('root')!).render(<App/>)
+createRoot(document.getElementById('root')!).render(documentPage ? <LegalPage page={documentPage}/> : <App/>)

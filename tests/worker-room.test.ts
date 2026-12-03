@@ -233,7 +233,10 @@ it('caps reported listening time independently of authoritative play grants', as
     const cookie = await unlock(room)
     const {grantId} = await checked(await play(room,cookie))
     const activityPath = path(room)+'/tracks/'+track+'/activity'
-    const activity = (payload:object,Cookie=cookie) => http(activityPath,'POST',{grantId,...payload},{Cookie})
+    const activity = (payload:object,Cookie=cookie) => http(activityPath,'POST',{grantId,...payload},
+      {Cookie,'X-OpenWaves-Playback-Metrics':'enabled'})
+    await checked(await http(activityPath,'POST',{grantId,action:'play_click'},{Cookie:cookie}))
+    expect((await checked(await admin(eventsPath))).summary.playClicks).toBe(0)
     await checked(await activity({action:'progress',listenedSeconds:12},''),401)
     await checked(await activity({action:'play_click'}))
     await db.prepare('UPDATE grants SET started=unixepoch()-20 WHERE id=?').bind(grantId).run()

@@ -3,13 +3,21 @@ type ActivityAction = 'play_click' | 'pause_click' | 'progress'
 const heartbeatMs = 15_000
 const maxReportSeconds = 30
 
-export function trackPlaybackActivity(audio: HTMLAudioElement, endpoint: string) {
+export function trackPlaybackActivity(audio: HTMLAudioElement, endpoint: string, allowed: () => boolean) {
   let grantId: string | null = null
   let unreportedMs = 0
   let previous: { now: number; position: number } | null = null
 
+  function canMeasure() {
+    if (allowed()) return true
+    unreportedMs = 0
+    previous = null
+    return false
+  }
+
   function sample() {
-    if (!previous) return
+    if (!canMeasure()) return
+    if (!previous) { start(); return }
     const now = performance.now()
     const position = audio.currentTime
     if (!audio.seeking && audio.playbackRate > 0) {
@@ -21,7 +29,7 @@ export function trackPlaybackActivity(audio: HTMLAudioElement, endpoint: string)
   }
 
   function report(action: ActivityAction) {
-    if (!grantId) return
+    if (!canMeasure() || !grantId) return
     const seconds = Math.floor(unreportedMs / 1000)
     if (action === 'progress' && seconds === 0) return
     unreportedMs -= seconds * 1000
@@ -30,7 +38,7 @@ export function trackPlaybackActivity(audio: HTMLAudioElement, endpoint: string)
       credentials: 'same-origin',
       mode: 'same-origin',
       redirect: 'error',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'X-OpenWaves-Playback-Metrics': 'enabled' },
       body: JSON.stringify({
         grantId, action,
         ...(seconds > 0 ? { listenedSeconds: Math.min(seconds, maxReportSeconds) } : {}),
@@ -40,7 +48,7 @@ export function trackPlaybackActivity(audio: HTMLAudioElement, endpoint: string)
   }
 
   function start() {
-    if (grantId && !previous && !audio.paused && !audio.ended && !audio.seeking) {
+    if (canMeasure() && grantId && !previous && !audio.paused && !audio.ended && !audio.seeking) {
       previous = { now: performance.now(), position: audio.currentTime }
     }
   }

@@ -436,12 +436,15 @@ function dialog(title,content,actions=""){
   modal.querySelector('[data-act="close"]').setAttribute("aria-label","Fechar");
   if(!modal.open)modal.showModal();
 }
+const policies='<nav class="studio-policies" aria-label="Privacidade e termos">'+
+  '<a href="/privacidade" target="_blank" rel="noopener">Privacidade</a><a href="/cookies" target="_blank" rel="noopener">Cookies</a>'+
+  '<a href="/termos" target="_blank" rel="noopener">Termos</a></nav>';
 function login(){
   stopPreview();
   if(drawer.open)drawer.close();
   root.innerHTML='<main class="login"><div class="login-art">'+brand+'</div><section class="login-box"><div class="eyebrow">Estúdio local</div><h1>Entrar no estúdio</h1><p>Use a credencial de <code>admin-login.txt</code> na pasta privada do OpenWaves.</p>'+
     forms("login",textInput("Credencial do estúdio","password","","type=password required autocomplete=current-password autofocus")+
-      '<label class="check"><input type="checkbox" name="remember" checked> Manter conectado por 30 dias</label>',"Entrar")+'</section></main>';
+      '<label class="check"><input type="checkbox" name="remember" checked> Manter conectado por 30 dias</label>',"Entrar")+policies+'</section></main>';
 }
 async function refresh(sections){
   const sequence=++refreshSequence;
@@ -500,7 +503,7 @@ function navigation(mobile=false){
   return '<div class="nav-head">'+brand+(mobile?button("hide-menu","Fechar"):"")+'</div>'+
     '<div class="workspace"><img src="/sunse7-icon.svg" alt=""><div><strong>'+e(state.settings.brand)+'</strong></div></div>'+
     '<nav aria-label="Painel">'+group("Biblioteca",[0,1,2])+group("Administração",[3,4,5])+'</nav>'+
-    '<div class="sidefoot"><a href="/design-system" rel="noopener" target="_blank">Componentes</a>'+button("logout","Sair do estúdio")+'</div>';
+    '<div class="sidefoot"><a href="/design-system" rel="noopener" target="_blank">Componentes</a>'+button("logout","Sair do estúdio")+policies+'</div>';
 }
 function draw(){
   const content=[library,shares,recipients,accessHistoryView,forensics,settings][panel]();

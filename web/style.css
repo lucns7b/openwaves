@@ -622,6 +622,21 @@ p, h1, h2, figure, dl, ol { margin: 0; }
 .access-privacy { margin-top: 12px; max-width: 44ch; color: var(--text-dim); font-size: 13px; }
 .access-privacy summary { width: fit-content; cursor: pointer; }
 .access-privacy p { margin-top: 6px; line-height: 1.5; }
+.access-privacy a, .legal-page p a, .legal-page li a { text-decoration: underline; text-underline-offset: 3px; }
+.legal-footer { margin-top: auto; border-top: 1px solid var(--line); padding-block: 10px; }
+.legal-links { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 18px; }
+.legal-links a { display: inline-flex; align-items: center; min-height: 32px; color: var(--text-dim); font-size: 13px; }
+.legal-links a:hover, .legal-links a[aria-current] { color: var(--white); text-decoration: underline; text-underline-offset: 4px; }
+.legal-page { width: min(100%, 720px); margin-inline: auto; padding-block: clamp(24px, 6vw, 64px); }
+.legal-page h1 { font-size: clamp(34px, 6vw, 52px); line-height: 1.1; }
+.legal-updated { margin-top: 8px; color: var(--text-dim); font-size: 13px; }
+.legal-page section { margin-top: 28px; line-height: 1.65; scroll-margin-top: 20px; }
+.legal-page section h2 { font-size: 20px; margin-bottom: 6px; }
+.legal-page ul { padding-left: 20px; }
+.legal-page li + li, .legal-page p + p { margin-top: 8px; }
+.preference-status { font-size: 14px; color: var(--text-dim); margin-top: 10px; }
+.preference-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-block: 12px; }
+.preference-actions .primary + .primary { border: 1px solid var(--line); background: transparent; color: var(--white); }
 
 /* ==================== NOTICES (MONOCHROME) ==================== */
 .notice {

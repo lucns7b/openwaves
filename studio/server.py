@@ -274,6 +274,13 @@ class Handler(BaseHTTPRequestHandler):
         path = urlsplit(self.path).path
         artwork = re.fullmatch(r"/api/artwork/(?:(login|room)|(track|playlist)/([a-f0-9-]{36}))", path)
         if not write:
+            if path in {"/privacidade", "/cookies", "/termos"}:
+                self.send_response(303)
+                self.send_header("Location", studio.cloud.listener + path)
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Referrer-Policy", "no-referrer")
+                self.end_headers()
+                return
             if path == "/login-artwork":
                 content = studio.get_artwork("login")
                 if content is None:

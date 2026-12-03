@@ -3,6 +3,7 @@ import type Hls from 'hls.js'
 import { accessNotice, api, clock, errorNotice, type AccessNotice, type Grant, type Track } from './api'
 import { Icon } from './Icon'
 import { trackPlaybackActivity } from './playback-activity'
+import { playbackPreference } from './privacy-preferences'
 import { keyboardPosition, mountWaveform } from '../studio/static/player-shared.mjs'
 import '../studio/static/player-shared.css'
 
@@ -101,7 +102,7 @@ export function Player({
   useEffect(() => {
     live.current = true
     const audio = media.current!
-    const playbackActivity = trackPlaybackActivity(audio, path + '/tracks/' + track.id + '/activity')
+    const playbackActivity = trackPlaybackActivity(audio, path + '/tracks/' + track.id + '/activity', () => playbackPreference() === true)
     activity.current = playbackActivity
     const flush = () => {
       const id = grant.current

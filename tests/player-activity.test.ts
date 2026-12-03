@@ -13,7 +13,7 @@ class AudioFixture extends EventTarget {
   playbackRate = 1
 }
 
-function prepare() {
+function prepare(allowed = () => true) {
   const audio = new AudioFixture()
   const reports: unknown[] = []
   let now = 0
@@ -22,7 +22,7 @@ function prepare() {
     reports.push({ path, ...request, body: JSON.parse(String(request.body)) })
     return new Response(null, { status: 204 })
   })
-  const activity = playerActivity.trackPlaybackActivity(audio as unknown as HTMLAudioElement, endpoint)
+  const activity = playerActivity.trackPlaybackActivity(audio as unknown as HTMLAudioElement, endpoint, allowed)
   function mediaEvent(type: string, elapsed: number, position: number) {
     now += elapsed * 1000
     audio.currentTime = position
@@ -37,6 +37,24 @@ afterEach(() => {
 })
 
 describe('listener activity', () => {
+  it('does not collect prior listening time or send events after consent is revoked', () => {
+    let allowed = false
+    const { activity, mediaEvent, reports } = prepare(() => allowed)
+    activity.playClick('grant')
+    mediaEvent('playing', 0, 0)
+    mediaEvent('timeupdate', 25, 25)
+    expect(reports).toHaveLength(0)
+    allowed = true
+    mediaEvent('timeupdate', 10, 35)
+    mediaEvent('timeupdate', 3, 38)
+    activity.flush()
+    expect(reports).toEqual([expect.objectContaining({body:{grantId:'grant',action:'progress',listenedSeconds:3}})])
+    allowed = false
+    mediaEvent('timeupdate', 15, 53)
+    activity.pauseClick()
+    activity.dispose()
+    expect(reports).toHaveLength(1)
+  })
   it('reports button clicks without treating a stall or a seek as listening', () => {
     const { activity, audio, mediaEvent, reports } = prepare()
     activity.playClick('grant')
