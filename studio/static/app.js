@@ -19,7 +19,7 @@ drawer.addEventListener("click", event => {
   if (event.target === drawer && event.clientX >= drawer.getBoundingClientRect().right) drawer.close();
 });
 drawer.addEventListener("close", () => { drawer.replaceChildren(); });
-const panels = ["Demos","Compartilhamentos","Destinatários","Histórico","Rastreamento","Configurações"];
+const panels = ["Faixas","Compartilhamentos","Destinatários","Histórico","Rastreamento","Configurações"];
 const panelRoutes = ["demos","convites","destinatarios","historico","rastreamento","configuracoes"];
 const paths = [
   '<path d="M3 8v8m4-12v16m5-13v10m5-14v18m4-13v8"/>',
@@ -33,6 +33,8 @@ let state, csrf = "", panel = 0, sub = "ativas", filter = "", report = null, sel
 let refreshSequence=0;
 const sectionSequence=new Map();
 const mutationSections={
+  "track-edit":["demos","history"],
+  "recipient-edit":["recipients","history"],
   import:["demos","versions","history"],
   playlist:["playlists","playlistItems","history"],
   publish:["shares","shareTracks","history"],
@@ -209,9 +211,12 @@ function rowMenu(title,actions){
   return '<details class="row-menu"><summary aria-label="Mais ações para '+e(title)+'">⋯</summary>'+
     '<div class="row-menu-items">'+actions+'</div></details>';
 }
-function deleteControls(kind,id,title,actions=""){
+function deleteCheckbox(kind,id,title){
   return '<label class="demo-select"><input type="checkbox" data-delete-kind="'+kind+'" value="'+e(id)+
-    '" aria-label="Selecionar '+e(title)+'" '+(deletionSelection(kind).has(String(id))?"checked":"")+'></label>'+rowMenu(title,actions+deleteButton(kind,id));
+    '" aria-label="Selecionar '+e(title)+'" '+(deletionSelection(kind).has(String(id))?"checked":"")+'></label>';
+}
+function deleteControls(kind,id,title,actions=""){
+  return deleteCheckbox(kind,id,title)+rowMenu(title,actions+deleteButton(kind,id));
 }
 function deletionIds(kind){
   if(kind==="demos"&&sub==="ativas")return selectedLibraryVersions().map(id=>at("versions",id).demo_id);
@@ -503,7 +508,7 @@ function navigation(mobile=false){
   return '<div class="nav-head">'+brand+(mobile?button("hide-menu","Fechar"):"")+'</div>'+
     '<div class="workspace"><img src="/sunse7-icon.svg" alt=""><div><strong>'+e(state.settings.brand)+'</strong></div></div>'+
     '<nav aria-label="Painel">'+group("Biblioteca",[0,1,2])+group("Administração",[3,4,5])+'</nav>'+
-    '<div class="sidefoot"><a href="/design-system" rel="noopener" target="_blank">Componentes</a>'+button("logout","Sair do estúdio")+policies+'</div>';
+    '<div class="sidefoot"><button type="button" data-act="policies" aria-haspopup="dialog"><span>Privacidade e termos</span><span aria-hidden="true">›</span></button>'+button("logout","Sair do estúdio")+'</div>';
 }
 function draw(){
   const content=[library,shares,recipients,accessHistoryView,forensics,settings][panel]();
@@ -528,20 +533,34 @@ function filteredLibrary(){
   if(sub==="playlists")return state.playlists.filter(p=>p.title.toLocaleLowerCase().includes(query));
   return state.demos.filter(d=>!!d.archived===(sub==="arquivadas") && d.title.toLocaleLowerCase().includes(query));
 }
+function trackActions(track,version,includeVersions=true){
+  return button("edit-track","Editar faixa",track.id)+
+    (includeVersions?button("detail","Versões e detalhes",track.id):"")+
+    (version&&!track.archived?button("share-track","Compartilhar",version.id):"")+
+    button("artwork","Capa da faixa","track/"+track.id)+
+    button("archive",track.archived?"Restaurar faixa":"Arquivar faixa",track.id)+deleteButton("demos",track.id);
+}
+function playlistActions(playlist){
+  return button("edit-playlist","Editar playlist",playlist.id)+button("artwork","Capa da playlist","playlist/"+playlist.id)+
+    (playlistVersions(playlist.id).length?button("share-playlist","Compartilhar",playlist.id):"");
+}
 function libraryRows(){
   const list=filteredLibrary();
   if(sub==="playlists"){
     const page=listPage(sub,list);
-    return page.items.length?page.items.map(p=>row(p.title,playlistItems(p.id).length+" demos",deleteControls("playlists",p.id,p.title)+button("artwork","Capa","playlist/"+p.id)+button("edit-playlist","Editar",p.id)+(playlistVersions(p.id).length?button("share-playlist","Compartilhar",p.id):""),0,["edit-playlist",p.id])).join("")+page.controls:empty(0,filter.trim()?"Nenhum resultado":"Nenhuma playlist",filter.trim()?"Tente buscar por outro título.":"Agrupe demos para compartilhá-las na sequência escolhida.");
+    return page.items.length?page.items.map(p=>{
+      const count=playlistItems(p.id).length;
+      return row(p.title,count+(count===1?" faixa":" faixas"),deleteControls("playlists",p.id,p.title,playlistActions(p)),0,["playlist-detail",p.id]);
+    }).join("")+page.controls:empty(0,filter.trim()?"Nenhum resultado":"Nenhuma playlist",filter.trim()?"Tente buscar por outro título.":"Agrupe faixas para compartilhá-las na sequência escolhida.");
   }
   if(!list.length){
-    return empty(0,filter?"Nenhum resultado":sub==="ativas"?"Sua biblioteca está vazia":"Nenhuma demo arquivada",filter?"Tente buscar por outro título.":sub==="ativas"?"Importe uma demo para criar sua primeira versão.":"As demos arquivadas aparecem aqui.");
+    return empty(0,filter?"Nenhum resultado":sub==="ativas"?"Sua biblioteca está vazia":"Nenhuma faixa arquivada",filter?"Tente buscar por outro título.":sub==="ativas"?"Importe uma faixa para criar sua primeira versão.":"As faixas arquivadas aparecem aqui.");
   }
   const head='<div class="demo-table-head" aria-hidden="true"><span>#</span><span>Título</span><span>Versão principal</span><span class="col-dur">Duração</span><span class="col-act">Ações</span></div>';
   const page=listPage(sub,list);
   return head+page.items.map((d,idx)=>{
     const vs=versions(d.id),v=primaryVersion(d,vs);
-    if(!v)return row(d.title,"Nenhuma versão",button("import","Adicionar versão",d.id)+rowMenu(d.title,deleteButton("demos",d.id)));
+    if(!v)return row(d.title,"Nenhuma versão",rowMenu(d.title,(d.archived?"":button("import","Adicionar versão",d.id))+trackActions(d,null)),0,["detail",d.id]);
     const num=String(page.start+idx+1).padStart(2,"0");
     const countLabel=vs.length===1?"1 versão":vs.length+" versões";
     const meta=d.description?countLabel+" · "+d.description:countLabel;
@@ -550,12 +569,13 @@ function libraryRows(){
       button("listen",d.title,v.id,"track-title")+'<div class="demo-meta-sub">'+e(meta)+'</div></div><div class="demo-version-col">'+
       (vs.length>1?'<button type="button" class="primary-version-trigger" data-act="pick-primary" data-id="'+e(d.id)+'" aria-label="Escolher versão principal de '+e(d.title)+', atual '+e(v.label)+'"><span>'+e(v.label)+'</span><span aria-hidden="true">⌄</span></button>':e(v.label))+
       '</div><div class="demo-dur-col">'+duration(v.duration)+'</div><div class="actions">'+
-      (!d.archived?'<label class="demo-select"><input type="checkbox" data-library-version value="'+e(v.id)+'" aria-label="Selecionar '+e(d.title)+' para a playlist" '+(librarySelection.has(v.id)?"checked":"")+'></label>'+button("share-track","Compartilhar",v.id,"")+rowMenu(d.title,button("detail","Versões e detalhes",d.id)+deleteButton("demos",d.id)):deleteControls("demos",d.id,d.title,button("detail","Versões e detalhes",d.id)))+'</div></div>';
+      (d.archived?deleteCheckbox("demos",d.id,d.title):'<label class="demo-select"><input type="checkbox" data-library-version value="'+e(v.id)+'" aria-label="Selecionar '+e(d.title)+' para a playlist" '+(librarySelection.has(v.id)?"checked":"")+'></label>')+
+      rowMenu(d.title,trackActions(d,v))+'</div></div>';
   }).join("")+page.controls;
 }
 function library(){
   const tabs=[["ativas","Ativas",state.demos.filter(d=>!d.archived).length],["arquivadas","Arquivadas",state.demos.filter(d=>d.archived).length],["playlists","Playlists",state.playlists.length]];
-  return heading("Organize gravações inéditas, compare mixes no player e emita convites individuais.",sub==="playlists"?button("edit-playlist","+ Nova playlist","","primary"):button("import","+ Importar demo","","primary"))+
+  return heading("Organize gravações inéditas, compare mixes no player e emita convites individuais.",sub==="playlists"?button("edit-playlist","+ Nova playlist","","primary"):button("import","+ Importar faixa","","primary"))+
     '<div class="toolbar"><div class="tabs">'+tabs.map(([id,label,n])=>'<button data-act="sub" data-id="'+id+'" class="'+(id===sub?"active":"")+'">'+label+' <span class="count">'+String(n).padStart(2,"0")+'</span></button>').join("")+'</div><input id="search" type="search" aria-label="Buscar por título" placeholder="Buscar por título" value="'+e(filter)+'"></div>'+
     (sub==="ativas"?'<div id="library-selection" class="library-selection'+(selectionMode==="demos"?' selection-active':'')+'">'+librarySelectionActions()+'</div>':
       sub==="playlists"?deletionBar("playlists",state.playlists.length>0):deletionBar("demos",state.demos.some(d=>d.archived)))+
@@ -573,14 +593,29 @@ function librarySelectionActions(){
 }
 function shares(){
   const page=listPage("shares",state.shares);
-  return heading("Recupere links publicados ou crie um convite para enviar.",button("new-share","+ Criar convite","","primary"))+
-    deletionBar("shares",state.shares.length>0)+page.items.map(s=>row(s.recipient,[modeName(s.mode),statusName(s.status),s.max_plays?s.max_plays+" reproduções":"Reproduções ilimitadas",dt(s.expires_at)].join(" · "),(s.status==="active"?button("link","Recuperar convite",s.id,"primary"):"")+button("share-detail","Gerenciar",s.id)+deleteControls("shares",s.id,s.recipient),1,["share-detail",s.id])).join("")+page.controls+
+  return heading("Abra um convite para ver as faixas e as condições de acesso.",button("new-share","+ Criar convite","","primary"))+
+    deletionBar("shares",state.shares.length>0)+page.items.map(s=>shareRow(s)).join("")+page.controls+
     (state.shares.length?"":empty(1,"Nenhum compartilhamento","Escolha um destinatário e as versões que ele poderá ouvir."));
+}
+function shareTitle(share,ids){
+  const version=ids.length?at("versions",ids[0]):null;
+  const title=version?at("demos",version.demo_id)?.title||version.label:"Convite para "+share.recipient;
+  return ids.length>1?title+" + "+(ids.length-1):title;
+}
+function inviteActions(s){
+  return (s.status==="active"?button("open-invite","Abrir convite",s.id)+button("link","Recuperar link e códigos",s.id):"")+
+    (s.status!=="draft"?button("manage-history","Ver atividade",s.id):"")+
+    (s.status==="active"||s.status==="draft"?button("confirm-revoke","Revogar acesso…",s.id,"subtle secondary-delete"):"");
+}
+function shareRow(s,kind="shares"){
+  const title=shareTitle(s,savedShareSummary(s).trackIds);
+  return row(title,[s.recipient,statusName(s.status),modeName(s.mode),dt(s.expires_at)].join(" · "),
+    deleteControls(kind,s.id,title,inviteActions(s)),1,["share-detail",s.id]);
 }
 function recipients(){
   const page=listPage("recipients",state.recipients);
   return heading("Pessoas autorizadas a receber suas gravações.",button("new-recipient","+ Adicionar destinatário","","primary"))+
-    deletionBar("recipients",state.recipients.length>0)+(page.items.map(r=>row(r.name,r.email||"Identificação manual",button("recipient-detail","Ver destinatário",r.id)+deleteControls("recipients",r.id,r.name),2,["recipient-detail",r.id])).join("")||empty(2,"Nenhum destinatário","Cadastre uma identificação manual ou um nome e e-mail."))+page.controls;
+    deletionBar("recipients",state.recipients.length>0)+(page.items.map(r=>row(r.name,r.email||"Sem e-mail",deleteControls("recipients",r.id,r.name,button("edit-recipient","Editar destinatário",r.id)),2,["recipient-detail",r.id])).join("")||empty(2,"Nenhum destinatário","Cadastre uma identificação manual ou um nome e e-mail."))+page.controls;
 }
 function recipientDetail(id,updateRoute=true){
   const recipient=at("recipients",id);
@@ -594,15 +629,16 @@ function recipientDetail(id,updateRoute=true){
   dialog(recipient.name,'<nav class="detail-crumb" aria-label="Localização"><ol><li>Biblioteca</li><li><a href="#destinatarios" data-act="close">Destinatários</a></li><li aria-current="page">'+e(recipient.name)+'</li></ol></nav>'+
     facts([["E-mail",recipient.email||"Sem e-mail cadastrado"],["Convites",shares.length]])+
     '<section class="tool"><h3>Convites da pessoa</h3>'+deletionBar("recipient-shares",shares.length>0)+
-    (shares.map(share=>row(modeName(share.mode),statusName(share.status),
-      button("share-detail","Ver convite",share.id)+deleteControls("recipient-shares",share.id,modeName(share.mode)+" de "+dt(share.created)))).join("")||
-      '<p>Nenhum convite foi criado para esta pessoa.</p>')+'</section>');
+    (shares.map(share=>shareRow(share,"recipient-shares")).join("")||
+      '<p>Nenhum convite foi criado para esta pessoa.</p>')+'</section>',
+    button("edit-recipient","Editar destinatário",id,"primary")+deleteButton("recipients",id));
 }
 const auditDates=new Intl.DateTimeFormat("pt-BR",{dateStyle:"short",timeStyle:"medium"});
 const countryNames=new Intl.DisplayNames(["pt-BR"],{type:"region",fallback:"none"});
 const auditLabels={access:"Convite aberto",session_opened:"Sessão iniciada",session_closed:"Sessão encerrada",
   play:"Reprodução autorizada",replay:"Nova reprodução autorizada",play_click:"Clique em reproduzir",
   pause_click:"Clique em pausar",listening:"Escuta registrada",suspicious_activity:"Sinal de atenção"};
+const auditGroups={access:"Acesso",session_opened:"Acesso",session_closed:"Acesso",suspicious_activity:"Segurança"};
 const accessMethods={link:"Link",invite_code:"Código do convite"};
 const loginMethods={fixed:"Código fixo",otp:"Código por e-mail",google:"Conta Google",link:"Acesso direto"};
 const auditReasons={repeated_invalid_credentials:"Várias tentativas de acesso inválidas",session_limit:"Limite de sessões atingido",
@@ -622,7 +658,7 @@ function remoteRows(events,editable=false){
     const version=event.trackId&&at("versions",event.trackId);
     const track=version&&at("demos",version.demo_id);
     const time=auditDate(event.at), until=auditDate(event.expiresAt);
-    const context=[time,track?.title,version?.label,accessMethods[event.accessMethod],loginMethods[event.loginMethod],
+    const context=[auditGroups[event.kind]||"Reprodução",time,track?.title,version?.label,accessMethods[event.accessMethod],loginMethods[event.loginMethod],
       event.reason&&(auditReasons[event.reason]||"Acesso bloqueado"),
       event.listenedSeconds>0?listeningTime(event.listenedSeconds)+" de escuta":"",until?"Válido até "+until:""].filter(Boolean);
     const country=/^[A-Z]{2}$/.test(event.country||"")?countryNames.of(event.country):null;
@@ -648,12 +684,23 @@ function auditOverview(invite,summary){
 }
 function accessHistoryView(){
   return heading("Acompanhe entradas no Studio, convites e reproduções.")+
-    '<label>Origem<select id="history-share">'+option("","Atividade do Studio",!selectedHistory)+state.shares.filter(s=>s.status!=="draft").map(s=>option(s.id,s.recipient+" · "+dt(s.created),s.id===selectedHistory)).join("")+'</select></label>'+
+    '<label>Origem<select id="history-share">'+option("","Atividade do Studio",!selectedHistory)+state.shares.filter(s=>s.status!=="draft").map(s=>option(s.id,shareTitle(s,savedShareSummary(s).trackIds)+" · "+s.recipient+" · "+dt(s.created),s.id===selectedHistory)).join("")+'</select></label>'+
     '<div id="history-results" class="audit">'+historyResults()+'</div>';
+}
+function studioHistoryContext(entry){
+  const version=entry.resource&&at("versions",entry.resource);
+  const track=at("demos",version?.demo_id||entry.resource);
+  const contact=at("recipients",entry.resource);
+  const playlist=at("playlists",entry.resource);
+  const invite=at("shares",entry.resource);
+  const subject=track?.title||contact?.name||playlist?.title||
+    (invite?shareTitle(invite,savedShareSummary(invite).trackIds):"");
+  const category=track||version||playlist?"Biblioteca":contact?"Destinatários":invite?"Compartilhamentos":"Estúdio";
+  return [category,subject,version?.label,auditDate(entry.created)].filter(Boolean).join(" · ");
 }
 function historyResults(){
   if(!selectedHistory)return deletionBar("history",state.history.length>0)+(state.history.map(h=>
-    row(h.action,auditDate(h.created),deleteControls("history",h.id,h.action+" de "+auditDate(h.created)))
+    row(h.action,studioHistoryContext(h),deleteControls("history",h.id,h.action+" de "+auditDate(h.created)))
   ).join("")||empty(3,"Histórico vazio","As operações do estúdio aparecem aqui."));
   const error=historyError?'<p class="error" role="alert" tabindex="-1">'+e(historyError)+'</p>':"";
   return auditOverview(at("shares",selectedHistory),remoteHistory?.summary)+deletionBar("events",!!remoteHistory?.events.length)+
@@ -680,7 +727,8 @@ function settings(){
     '<div class="section tool"><h2>Imagens</h2><div class="actions">'+
     button("artwork","Imagem do login","login")+button("artwork","Imagem do convite","room")+'</div></div>'+
     '<div class="section tool"><h2>Distribuição</h2><p>Consulte o armazenamento e as operações contabilizadas pelo Worker.</p>'+button("usage","Consultar uso")+'<div id="usage"></div></div>'+
-    '<div class="tool"><h2>Backup e recuperação</h2><p>O backup reúne a biblioteca, os originais, os registros de marcação e as chaves. Ele será salvo no armazenamento privado do estúdio. A recuperação é feita pelo terminal com o estúdio parado.</p>'+button("backup","Criar backup")+'<div id="backup-result" role="status"></div></div>';
+    '<div class="tool"><h2>Backup e recuperação</h2><p>O backup reúne a biblioteca, os originais, os registros de marcação e as chaves. Ele será salvo no armazenamento privado do estúdio. A recuperação é feita pelo terminal com o estúdio parado.</p>'+button("backup","Criar backup")+'<div id="backup-result" role="status"></div></div>'+
+    '<div class="tool"><a href="/design-system" rel="noopener" target="_blank">Componentes do Studio ↗</a></div>';
 }
 
 function hasArtwork(path){
@@ -878,7 +926,7 @@ async function switchVersion(version){
     origin.setAttribute("aria-hidden","true");
     target.setAttribute("data-preview-active","");
     target.removeAttribute("aria-hidden");
-    target.setAttribute("aria-label","Prévia da demo");
+    target.setAttribute("aria-label","Prévia da faixa");
     standbyVersionId=comparisonId=activeVersionId;
     audio=target;
     standby=origin;
@@ -973,7 +1021,8 @@ function versionBrowser(demo,picker=false,query=""){
       const actions=picker?(!current?'<button type="button" class="subtle" data-act="set-primary" data-id="'+e(version.id)+
         '" aria-label="Usar '+e(version.label)+' como principal">Usar como principal</button>':""):
         button("listen","Ouvir",version.id,"subtle")+deleteControls("versions",version.id,version.label,
-          !current?button("set-primary","Tornar principal",version.id,"subtle"):"");
+          (!current?button("set-primary","Tornar principal",version.id,"subtle"):"")+
+          (!demo.archived?button("share-track","Compartilhar versão",version.id):""));
       const info=picker?"":'<details class="version-file" name="version-file"><summary>Informações do arquivo</summary>'+
         facts([["Importada em",dt(version.created)]])+button("copy-checksum","Copiar SHA-256",version.id)+
         '<p class="soft" role="status"></p></details>';
@@ -991,8 +1040,8 @@ function demoDetail(id,updateRoute=true,query=""){
   if(updateRoute)window.history.pushState(null,"","#demos/"+encodeURIComponent(id)+"/versoes");
   dialog(demo.title,(demo.description?'<p class="muted">'+e(demo.description)+'</p>':"")+
     '<h3 class="version-heading">Versões</h3>'+versionBrowser(demo,false,query),
-    (!demo.archived?button("import","Nova versão",id,"primary"):"")+button("artwork","Capa da faixa","track/"+id)+
-    rowMenu(demo.title,button("archive",demo.archived?"Restaurar":"Arquivar",id)+deleteButton("demos",id)));
+    (!demo.archived?button("import","Nova versão",id,"primary"):"")+
+    rowMenu(demo.title,trackActions(demo,primaryVersion(demo),false)));
 }
 function pickPrimary(id){
   const demo=at("demos",id);
@@ -1033,25 +1082,44 @@ async function selectPrincipal(versionId){
 }
 function importForm(id,resume="",playlistId=""){
   const d=at("demos",id);
-  dialog(d?"Nova versão · "+d.title:"Importar demo",forms("import",fileInput+(d?'<input type="hidden" name="demo_id" value="'+e(id)+'">':textInput("Título","title","","required maxlength=180")+'<label>Descrição (opcional)<textarea name="description" maxlength="1500" rows="2"></textarea></label>')+
+  dialog(d?"Nova versão · "+d.title:"Importar faixa",forms("import",fileInput+(d?'<input type="hidden" name="demo_id" value="'+e(id)+'">':textInput("Título","title","","required maxlength=180")+'<label>Descrição (opcional)<textarea name="description" maxlength="1500" rows="2"></textarea></label>')+
     textInput("Versão","label","v"+(d?versions(id).length+1:1),"required maxlength=80")+'<small>Use um nome curto para identificar a gravação ou o mix.</small>',
     resume?"Importar e continuar":"Importar",resume?'data-resume="'+e(resume)+'" data-playlist="'+e(playlistId)+'"':""));
 }
-function recipientForm(){
-  dialog("Adicionar destinatário",forms("recipient",textInput("Nome ou identificação","name","","required maxlength=180")+
-    textInput("E-mail (opcional)","email","","type=email maxlength=254"),"Adicionar"));
+function trackEditForm(id){
+  const track=at("demos",id);
+  dialog("Editar faixa",forms("track-edit",'<input type="hidden" name="id" value="'+e(id)+'">'+
+    textInput("Título","title",track.title,"required maxlength=180")+
+    '<label>Descrição (opcional)<textarea name="description" maxlength="1500" rows="4">'+e(track.description||"")+'</textarea></label>',"Salvar alterações"));
+}
+function recipientForm(id){
+  const recipient=id?at("recipients",id):null;
+  dialog(recipient?"Editar destinatário":"Adicionar destinatário",forms(recipient?"recipient-edit":"recipient",
+    (recipient?'<input type="hidden" name="id" value="'+e(id)+'">':"")+
+    textInput("Nome ou identificação","name",recipient?.name||"","required maxlength=180")+
+    textInput("E-mail (opcional)","email",recipient?.email||"","type=email maxlength=254")+
+    (recipient?'<small>Convites já criados mantêm o nome e o e-mail originais.</small>':""),recipient?"Salvar alterações":"Adicionar"));
+}
+function playlistDetail(id){
+  const playlist=at("playlists",id);
+  const items=playlistItems(id).map(item=>at("demos",item.demo_id)).filter(Boolean);
+  dialog(playlist.title,items.length?'<ol class="playlist-detail">'+items.map(track=>{
+    const version=primaryVersion(track);
+    return '<li>'+row(track.title,version?[version.label,duration(version.duration),track.archived?"Arquivada":""].filter(Boolean).join(" · "):"Sem versão",
+      "",null,version?["listen",version.id]:null)+'</li>';
+  }).join("")+'</ol>':'<p class="soft">Nenhuma faixa na playlist.</p>',rowMenu(playlist.title,playlistActions(playlist)+deleteButton("playlists",id)));
 }
 function playlistForm(id,importedDemo=""){
   const p=at("playlists",id), selected=state.playlistItems.filter(i=>i.playlist_id===id).map(i=>i.demo_id);
   if(importedDemo&&!selected.includes(importedDemo))selected.push(importedDemo);
-  const ordered=[...selected,...state.demos.filter(d=>!selected.includes(d.id)).map(d=>d.id)].map(i=>at("demos",i)).filter(d=>d&&!d.archived);
-  if(!ordered.length){
-    dialog(p?"Editar playlist":"Nova playlist",'<p>Importe uma demo para incluir na playlist.</p><div class="actions">'+
-      button("import-for-playlist","Importar demo",id,"primary")+'</div>');
+  const ordered=[...selected,...state.demos.filter(d=>!d.archived&&!selected.includes(d.id)).map(d=>d.id)].map(i=>at("demos",i)).filter(Boolean);
+  if(!ordered.length&&!p){
+    dialog("Nova playlist",'<p>Importe uma faixa para incluir na playlist.</p><div class="actions">'+
+      button("import-for-playlist","Importar faixa",id,"primary")+'</div>');
     return;
   }
-  const boxes=ordered.map(d=>'<div class="topline"><label class="check"><input name="items" type="checkbox" value="'+e(d.id)+'" '+(selected.includes(d.id)?"checked":"")+'>'+e(d.title)+'</label>'+button("move-up","Subir",d.id)+'</div>').join("");
-  dialog(p?"Editar playlist":"Nova playlist",forms("playlist",'<input type="hidden" name="id" value="'+e(id)+'">'+textInput("Título","title",p?.title||"","required maxlength=180")+'<fieldset><legend>Demos em ordem de reprodução</legend><div class="choices">'+boxes+'</div></fieldset>',"Salvar playlist"));
+  const boxes=ordered.map(d=>'<div class="topline"><label class="check"><input name="items" type="checkbox" value="'+e(d.id)+'" '+(selected.includes(d.id)?"checked":"")+'><span>'+e(d.title)+(d.archived?' <small>(arquivada)</small>':"")+'</span></label>'+button("move-up","Subir",d.id)+'</div>').join("");
+  dialog(p?"Editar playlist":"Nova playlist",forms("playlist",'<input type="hidden" name="id" value="'+e(id)+'">'+textInput("Título","title",p?.title||"","required maxlength=180")+(boxes?'<fieldset><legend>Faixas em ordem de reprodução</legend><div class="choices">'+boxes+'</div></fieldset>':""),"Salvar playlist"));
 }
 const shareSteps = [["content","Conteúdo"],["recipient","Destinatário"],["access","Acesso"],["review","Revisão"]];
 const shareMethods = {
@@ -1078,8 +1146,11 @@ function playlistVersions(id){
       return demo&&!demo.archived?primaryVersion(demo)?.id:null;
     }).filter(Boolean))];
 }
-function shareTrackList(ids){
-  return ids.length?'<ul class="share-track-list">'+ids.map(id=>'<li>'+e(trackLabel(at("versions",id)))+'</li>').join("")+'</ul>':"";
+function shareTrackList(ids,preview=false){
+  return ids.length?'<ul class="share-track-list">'+ids.map(id=>{
+    const label=trackLabel(at("versions",id));
+    return '<li>'+(preview?'<button type="button" class="track-title" data-act="listen" data-id="'+e(id)+'">'+playIcon+'<span>'+e(label)+'</span></button>':e(label))+'</li>';
+  }).join("")+'</ul>':"";
 }
 function shareSummary(draft){
   const recipient = at("recipients",draft.recipient);
@@ -1116,7 +1187,7 @@ function shareForm(selected=null, kind="", playlistTitle="", artworkPlaylist="")
   const hasTracks=state.demos.some(d=>!d.archived && versions(d.id).length);
   if(!hasTracks){
     dialog("Criar convite",'<div class="share-detail">'+shareBreadcrumb("Novo convite")+
-      '<p>Importe a faixa que você quer compartilhar.</p><div class="actions">'+button("import-for-share","Importar demo","","primary")+'</div></div>');
+      '<p>Importe a faixa que você quer compartilhar.</p><div class="actions">'+button("import-for-share","Importar faixa","","primary")+'</div></div>');
     return;
   }
   if(selected && (!selected.length || selected.length>20)){
@@ -1397,13 +1468,28 @@ function switchShareRecipient(adding){
 }
 function shareDetail(id){
   const s=at("shares",id), summary=savedShareSummary(s);
-  dialog(s.recipient,'<div class="share-detail">'+shareBreadcrumb("Detalhes do convite")+
-    '<div class="share-review"><div><h3>'+statusName(s.status)+'</h3>'+shareTrackList(summary.trackIds)+'</div><div>'+shareFacts(summary)+'</div></div>'+
+  const canRevoke=s.status==="active"||s.status==="draft";
+  dialog(shareTitle(s,summary.trackIds),'<div class="share-detail">'+shareBreadcrumb("Detalhes do convite")+
+    '<div class="share-review"><div><h3>'+statusName(s.status)+'</h3>'+shareTrackList(summary.trackIds,true)+'</div><div>'+shareFacts(summary)+'</div></div>'+
     '<p class="soft">Criado em '+e(dt(s.created))+'</p>'+
     (s.status==="draft"?forms("publish",'<input type="hidden" name="id" value="'+e(id)+'">'+(s.mode==="code"?shareCode():""),"Marcar, validar e publicar"):"")+
-    '<div class="actions">'+(s.status==="active"?button("link","Ver link e código",id,"primary"):"")+
+    '</div>',(s.status==="active"?button("link","Ver link e código",id,"primary")+button("open-invite","Abrir convite",id):"")+
     (s.status!=="draft"?button("manage-history","Ver atividade",id):"")+
-    rowMenu(s.recipient,(s.status==="active"||s.status==="draft"?button("confirm-revoke","Revogar",id):"")+deleteButton("shares",id))+'</div></div>');
+    (canRevoke?rowMenu(s.recipient,button("confirm-revoke","Revogar",id,"subtle secondary-delete")+deleteButton("shares",id)):deleteButton("shares",id)));
+}
+async function openInvite(id){
+  const tab=window.open("about:blank","_blank");
+  if(tab)tab.opener=null;
+  try{
+    const result=await api("link",{id});
+    const url=new URL(result.url);
+    if(!["http:","https:"].includes(url.protocol)||!url.pathname.startsWith("/listen/"))throw new Error("Link do convite inválido.");
+    if(tab&&!tab.closed)tab.location.replace(url.href);
+    else showLink(result,savedShareSummary(at("shares",id)));
+  }catch(error){
+    tab?.close();
+    throw error;
+  }
 }
 function showLink(result,summary){
   shareDraft=null;
@@ -1535,6 +1621,7 @@ document.addEventListener("click",async event=>{
     if(act==="close"){event.preventDefault();if(!modalBusy())modal.close();}
     else if(act==="show-menu"){drawer.innerHTML=navigation(true);drawer.showModal();drawer.querySelector('[aria-current="page"]').focus();}
     else if(act==="hide-menu"){drawer.close();}
+    else if(act==="policies"){if(drawer.open)drawer.close();dialog("Privacidade e termos",policies);}
     else if(act==="nav"){if(drawer.open)drawer.close();navigateTo(Number(id));}
     else if(act==="sub"){
       if(sub===id)return;
@@ -1587,9 +1674,12 @@ document.addEventListener("click",async event=>{
     else if(act==="pick-primary")pickPrimary(id);
     else if(act==="set-primary")await selectPrincipal(id);
     else if(act==="detail"){selectingVersions=false;deletionSelection("versions").clear();selectionAnchors.delete("versions");demoDetail(id);}
+    else if(act==="edit-track")trackEditForm(id);
     else if(act==="new-recipient")recipientForm();
+    else if(act==="edit-recipient")recipientForm(id);
     else if(act==="recipient-detail")recipientDetail(id);
     else if(act==="edit-playlist")playlistForm(id);
+    else if(act==="playlist-detail")playlistDetail(id);
     else if(act==="new-share")shareForm();
     else if(act==="share-detail")shareDetail(id);
     else if(act==="share-step")moveShareStep(Number(id));
@@ -1605,6 +1695,7 @@ document.addEventListener("click",async event=>{
     }
     else if(act==="move-up"){const row=el.parentElement;if(row.previousElementSibling)row.parentElement.insertBefore(row,row.previousElementSibling);}
     else if(act==="link")showLink(await api("link",{id}),savedShareSummary(at("shares",id)));
+    else if(act==="open-invite")await openInvite(id);
     else if(act==="copy")await copyInvite(id);
     else if(act==="logout"){
       const result=await api("logout",{});
@@ -1718,8 +1809,12 @@ document.addEventListener("submit",async event=>{
     }
     if(modal.open)modal.close();
     await refresh(mutationSections[operation]);
+    if(operation==="track-edit"&&data.id===activeDemoId){
+      const track=at("demos",data.id);
+      if(track)document.querySelector("#listen-title").textContent=track.title;
+    }
     if(operation==="publish")showLink(result,savedShareSummary(at("shares",data.id)));
-    else if(operation==="import"){sub="ativas";filter="";navigateTo(0,false);preview(result.id,false);toast("Demo importada. Aperte play para ouvir.");}
+    else if(operation==="import"){sub="ativas";filter="";navigateTo(0,false);preview(result.id,false);toast("Faixa importada. Clique em reproduzir para ouvir.");}
     else if(operation!=="login" && operation!=="investigate")toast("Alterações salvas.");
   }catch(error){err.textContent=error.message;}finally{busy.textContent="";submit.disabled=false;f.removeAttribute("aria-busy");}
 });

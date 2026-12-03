@@ -396,7 +396,8 @@ class Handler(BaseHTTPRequestHandler):
                 dest = backup(studio.store,studio.store.home/"backups"/("openwaves-"+uid()+".zip"))
                 result = {"file":str(dest)}
         else:
-            actions = {"demo":studio.demo_action,"primary-version":studio.set_primary_version,"recipient":studio.recipient,"recipient-email":studio.add_recipient_email,"playlist":studio.playlist,
+            actions = {"demo":studio.demo_action,"track-edit":studio.edit_track,"primary-version":studio.set_primary_version,
+                       "recipient":studio.recipient,"recipient-edit":studio.edit_recipient,"recipient-email":studio.add_recipient_email,"playlist":studio.playlist,
                        "share":studio.share,"publish":studio.publish,"link":studio.link,"revoke":studio.revoke,
                        "settings":studio.settings,"events":studio.events,"delete":studio.delete}
             action = actions.get(path.removeprefix("/api/")) if path.startswith("/api/") else None

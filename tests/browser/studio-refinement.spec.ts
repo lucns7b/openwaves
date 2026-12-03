@@ -157,7 +157,7 @@ test('player fixo busca na waveform, troca de versão e mantém a reprodução a
   expect(await page.locator('.page').evaluate(el => getComputedStyle(el).animationName)).toBe('none')
   await expect.poll(()=>media.evaluate(a=>(a as HTMLAudioElement).paused)).toBe(false)
   await page.goBack()
-  await expect(page.getByRole('heading',{name:'Demos',exact:true})).toBeVisible()
+  await expect(page.getByRole('heading',{name:'Faixas',exact:true})).toBeVisible()
   await page.getByRole('button',{name:'Versão para ouvir'}).click()
   await page.getByRole('option',{name:'Mix 2',exact:true}).click()
   await expect(media).toHaveAttribute('src','/api/preview/'+second)
@@ -172,7 +172,7 @@ test('estúdio e sala preservam a largura nas seis resoluções do briefing', as
   for(const [width,height] of lengths){
     await page.setViewportSize({width,height})
     await page.goto(studioURL)
-    await expect(page.getByRole('heading',{name:'Demos',exact:true})).toBeVisible()
+    await expect(page.getByRole('heading',{name:'Faixas',exact:true})).toBeVisible()
     expect(await page.evaluate(()=>document.documentElement.scrollWidth),`estúdio ${width}`).toBeLessThanOrEqual(width)
     await page.goto('/listen/'+roomId)
     await expect(page.getByRole('heading',{name:track.title,exact:true})).toBeVisible()
@@ -215,22 +215,22 @@ test('falha ao buscar eventos antigos mantém a lista atual e permite tentar nov
   let pages=0
   await page.route('**/api/events',route=>{
     if(!route.request().postDataJSON().before){
-      return route.fulfill({json:{events:[{id:300,kind:'play',at:1700000000}],nextBefore:300}})
+      return route.fulfill({json:{events:[{id:300,kind:'play',at:'2026-01-01T12:30:00Z'}],nextBefore:300}})
     }
     if(++pages===1)return route.fulfill({status:502,json:{error:'Distribuição indisponível'}})
-    return route.fulfill({json:{events:[{id:299,kind:'session_opened',at:1699999900}],nextBefore:null}})
+    return route.fulfill({json:{events:[{id:299,kind:'session_opened',at:'2026-01-01T12:25:00Z'}],nextBefore:null}})
   })
   await page.goto(studioURL+'/#historico')
   const origin=page.getByRole('button',{name:'Origem',exact:true})
   await origin.click()
   await page.getByRole('option',{name:/Ouvinte de teste/}).click()
-  const play=page.getByText('Reprodução iniciada',{exact:true})
+  const play=page.getByText('Reprodução autorizada',{exact:true})
   await expect(play).toBeVisible()
   await page.getByRole('button',{name:'Eventos anteriores'}).click()
   await expect(page.getByText('Distribuição indisponível',{exact:true})).toBeVisible()
   await expect(play).toBeVisible({timeout:1000})
   await page.getByRole('button',{name:'Eventos anteriores'}).click()
-  await expect(page.getByText('Entrada na sala',{exact:true})).toBeVisible()
+  await expect(page.getByText('Sessão iniciada',{exact:true})).toBeVisible()
   await expect(play).toBeVisible()
 })
 

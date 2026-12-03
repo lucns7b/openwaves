@@ -81,10 +81,10 @@ async function capture(browser,viewport){
   }
   try {
     await page.goto(studioURL)
-    await page.getByRole('heading',{name:'Demos',exact:true}).waitFor()
+    await page.getByRole('heading',{name:'Faixas',exact:true}).waitFor()
     await save('biblioteca')
     await auditA11y(page,'estúdio '+viewport.width)
-    await page.getByRole('button',{name:'Importar demo'}).click()
+    await page.getByRole('button',{name:'Importar faixa'}).click()
     await save('importacao')
     await page.keyboard.press('Escape')
     await page.getByRole('button',{name:tracks[0].title,exact:true}).click()
@@ -101,6 +101,7 @@ async function capture(browser,viewport){
     }
     await save('player')
     await page.getByRole('button',{name:'Fechar player'}).click()
+    await page.locator('.demo-row').first().locator('.row-menu > summary').click()
     await page.locator('.demo-row').first().getByRole('button',{name:'Compartilhar'}).click()
     for(const step of ['recipient','access','review']){
       await page.locator('[data-share-step='+step+']').waitFor()

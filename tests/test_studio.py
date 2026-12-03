@@ -90,6 +90,39 @@ class StudioTests(unittest.TestCase):
         reopened.share({"recipient":recipient,"mode":"link","playlists":[playlist],"maxSessions":1,"sessionMinutes":60})
         self.assertEqual(reopened.state()["shareTracks"][0]["version_id"], older)
 
+    def test_playlist_edit_retains_only_its_own_archived_tracks_and_can_save_empty(self):
+        studio = Studio(self.root / "live", cloud=Mock())
+        active, member, unrelated = [str(uuid4()) for _ in range(3)]
+        with studio.store.connect() as db:
+            db.executemany("INSERT INTO demos(id,title,description,created,archived) VALUES(?,?,'','today',?)",
+                           ((active, "Ativa", 0), (member, "Membro", 0), (unrelated, "Outra", 1)))
+        playlist = studio.playlist({"title":"Original", "items":[member, active]})["id"]
+        with studio.store.connect() as db:
+            db.execute("UPDATE demos SET archived=1 WHERE id=?", (member,))
+
+        def members():
+            return [row["demo_id"] for row in studio.store.rows(
+                "SELECT demo_id FROM playlist_items WHERE playlist_id=? ORDER BY position", (playlist,))]
+
+        studio.playlist({"id":playlist, "title":"Editada", "items":[active, member]})
+        self.assertEqual(members(), [active, member])
+        with self.assertRaises(Invalid):
+            studio.playlist({"id":playlist, "title":"Inválida", "items":[member, unrelated]})
+        with self.assertRaises(Invalid):
+            studio.playlist({"id":playlist, "title":"Inválida"})
+        self.assertEqual(members(), [active, member])
+        self.assertEqual(studio.store.one("SELECT title FROM playlists WHERE id=?", (playlist,))["title"], "Editada")
+        studio.playlist({"id":playlist, "title":"Só arquivada", "items":[member]})
+        self.assertEqual(members(), [member])
+        studio.playlist({"id":playlist, "title":"Vazia", "items":[]})
+        studio.playlist({"id":playlist, "title":"Renomeada", "items":[]})
+        self.assertEqual(members(), [])
+        self.assertEqual(studio.store.one("SELECT title FROM playlists WHERE id=?", (playlist,))["title"], "Renomeada")
+        with self.assertRaises(Invalid):
+            studio.playlist({"title":"Nova sem faixas", "items":[]})
+        with self.assertRaises(Invalid):
+            studio.playlist({"title":"Nova com arquivada", "items":[member]})
+
     def test_multi_version_deletion_restores_audio_after_disk_error(self):
         media = Mock()
         media.inspect_audio.return_value = {"duration":2,"sha256":"hash","peaks":[1]}
@@ -202,6 +235,58 @@ class StudioTests(unittest.TestCase):
         with self.assertRaises(Invalid):
             studio.add_recipient_email({"id":recipient, "email":"outro@example.test"})
         self.assertEqual(studio._share("s")["email"], "")
+
+    def test_recipient_edit_preserves_saved_invites_and_uses_current_email_for_new_invites(self):
+        cloud = Mock()
+        studio = Studio(self.root / "live", cloud=cloud)
+        track, version = str(uuid4()), str(uuid4())
+        with studio.store.connect() as db:
+            db.execute("INSERT INTO demos(id,title,description,created) VALUES(?,'Faixa','','today')", (track,))
+            db.execute("INSERT INTO versions VALUES(?,?, 'v1','today','.wav',10,'hash','[]')", (version, track))
+        recipient = studio.recipient({"name":"Ouvinte", "email":"anterior@example.test"})["id"]
+        invite = {"recipient":recipient,"mode":"google","versions":[version],"maxSessions":1,"sessionMinutes":60}
+        published = studio.share(invite)["id"]
+        with studio.store.connect() as db:
+            db.execute("UPDATE shares SET status='active' WHERE id=?", (published,))
+        draft = studio.share(invite)["id"]
+        with self.assertRaises(Invalid):
+            studio.edit_recipient({"id":recipient,"name":"Atualizado","email":"inválido"})
+        self.assertEqual(studio.edit_recipient({"id":recipient,"name":"Atualizado","email":"atual@example.test"}),
+                         {"id":recipient})
+        self.assertEqual(studio.share({**invite, "id":draft}), {"id":draft})
+        for existing in (published, draft):
+            share = studio._share(existing)
+            self.assertEqual((share["recipient"], share["email"]), ("Ouvinte", "anterior@example.test"))
+        new_share = studio._share(studio.share(invite)["id"])
+        self.assertEqual((new_share["recipient"], new_share["email"]), ("Atualizado", "atual@example.test"))
+        cloud.call.assert_not_called()
+
+    def test_edit_track_preserves_versions_and_interruptible_distribution(self):
+        cloud = Mock()
+        studio = Studio(self.root / "live", cloud=cloud)
+        track, version = str(uuid4()), str(uuid4())
+        with studio.store.connect() as db:
+            db.execute("INSERT INTO demos(id,title,description,created) VALUES(?,'Faixa','Descrição','today')", (track,))
+            db.execute("INSERT INTO versions VALUES(?,?, 'v1','today','.wav',10,'hash','[]')", (version, track))
+        recipient = studio.recipient({"name":"Ouvinte"})["id"]
+        invitation = studio.share({"recipient":recipient,"mode":"link","versions":[version],
+                                  "maxSessions":1,"sessionMinutes":60})["id"]
+        self.assertEqual(studio.edit_track({"id":track,"title":" Título ","description":""}), {"id":track})
+        self.assertEqual(studio.store.one("SELECT title,description FROM demos WHERE id=?", (track,)),
+                         {"title":"Título", "description":""})
+        with studio.store.connect() as db:
+            db.execute("UPDATE share_tracks SET watermark=? WHERE share_id=?", ("f"*32, invitation))
+        with self.assertRaisesRegex(Invalid, "publicação pendente"):
+            studio.edit_track({"id":track,"title":"Outro"})
+        with studio.store.connect() as db:
+            db.execute("UPDATE shares SET status='active' WHERE id=?", (invitation,))
+        studio.edit_track({"id":track,"title":"Outro"})
+        self.assertEqual(studio.store.one("SELECT id,sha256 FROM versions WHERE id=?", (version,)),
+                         {"id":version, "sha256":"hash"})
+        with studio.store.connect() as db:
+            studio.store.log(db, "Demo arquivada", track)
+        self.assertEqual(studio.state(sections={"history"})["history"][0]["action"], "Faixa arquivada")
+        cloud.call.assert_not_called()
 
     def test_damaged_credentials_stop_startup(self):
         for relative in ("admin-login.txt", "keys/links.hex"):
@@ -423,6 +508,10 @@ class StudioTests(unittest.TestCase):
                         conn.close()
 
                 self.assertEqual(request("GET", "/api/state")[0], 401)
+                with studio.store.connect() as db:
+                    db.execute("INSERT INTO demos(id,title,description,created) VALUES('faixa','Original','','today')")
+                track_edit_args = {"id":"faixa","title":"Atualizada"}
+                self.assertEqual(request("POST", "/api/track-edit", track_edit_args, Origin=base)[0], 401)
                 pin = (studio.store.home / "admin-login.txt").read_text()
                 self.assertEqual(request("POST", "/api/login", {"password": pin}, Origin="https://example.test")[0], 403)
                 status, cookie, body = request("POST", "/api/login", {"password": pin}, Origin=base)
@@ -433,8 +522,16 @@ class StudioTests(unittest.TestCase):
                 cookie = cookie.split(";", 1)[0]
                 self.assertEqual(request("GET", "/api/state", Cookie=cookie)[0], 200)
                 self.assertEqual(request("POST", "/api/recipient", {"name":"Synthetic listener"}, Origin=base, Cookie=cookie)[0], 403)
-                self.assertEqual(request("POST", "/api/recipient", {"name":"Synthetic listener"}, Origin=base,
-                                         Cookie=cookie, **{"X-Studio-CSRF":body["csrf"]})[0], 200)
+                csrf = {"X-Studio-CSRF":body["csrf"]}
+                status, _, recipient = request("POST", "/api/recipient", {"name":"Synthetic listener"},
+                                               Origin=base, Cookie=cookie, **csrf)
+                self.assertEqual(status, 200)
+                edits = (("track-edit", track_edit_args), ("recipient-edit", {**recipient,"name":"Atualizado"}))
+                for action, payload in edits:
+                    with self.subTest(action=action):
+                        self.assertEqual(request("POST", "/api/"+action, payload, Origin=base, Cookie=cookie)[0], 403)
+                        status, _, result = request("POST", "/api/"+action, payload, Origin=base, Cookie=cookie, **csrf)
+                        self.assertEqual((status, result), (200, {"id":payload["id"]}))
             finally:
                 server.shutdown()
                 thread.join()

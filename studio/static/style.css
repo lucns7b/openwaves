@@ -752,7 +752,7 @@ summary::before { margin: 0 10px 3px 2px; color: var(--text-dim); }
 .record-main { display: flex; gap: 12px; align-items: center; min-width: 0; }
 .record .name { font-size: 14.5px; font-weight: 500; color: var(--white); overflow-wrap: anywhere; }
 .record .sub { font-size: 12.5px; color: var(--muted); margin-top: 2px; overflow-wrap: anywhere; }
-.record .track-title {
+.record .track-title, .share-track-list .track-title {
   border: 0;
   background: transparent;
   padding: 0;
@@ -764,11 +764,13 @@ summary::before { margin: 0 10px 3px 2px; color: var(--text-dim); }
   color: var(--white);
   overflow-wrap: anywhere;
 }
-.record .track-title:hover:not(:disabled) {
+.record .track-title:hover:not(:disabled), .share-track-list .track-title:hover:not(:disabled) {
   background: transparent;
   text-decoration: underline;
   text-underline-offset: 4px;
 }
+.share-track-list .track-title { min-height: 30px; gap: 6px; }
+.share-track-list .track-title svg { flex: none; width: 12px; height: 12px; }
 
 .filemark {
   height: 34px;
@@ -876,6 +878,8 @@ dialog .modal-header.topline {
   padding: 14px var(--modal-inset) 16px;
 }
 .modal-footer { position: relative; z-index: 7; border-top: 1px solid var(--rule); }
+.modal-footer.actions { justify-content: flex-end; flex-wrap: wrap; }
+.playlist-detail { margin: 0; padding-inline-start: 1.5em; }
 dialog .topline { margin-bottom: 18px; flex-wrap: nowrap; }
 dialog .topline > :not(button),
 dialog .choices .check,
@@ -946,6 +950,11 @@ body:has(#navigation[open]) { overflow: hidden; }
 .studio-policies { display: flex; flex-wrap: wrap; gap: 2px 12px; margin-top: 10px; }
 .studio-policies a { display: inline-flex; min-height: 28px; align-items: center; padding: 2px 0; color: var(--muted); font-size: 12px; }
 .studio-policies a:hover { color: var(--white); text-decoration: underline; text-underline-offset: 3px; }
+.sidefoot [data-act="policies"] { display: flex; justify-content: space-between; }
+#dialog .studio-policies { display: grid; gap: 0; margin: 0; }
+#dialog .studio-policies a { min-height: 44px; justify-content: space-between; font-size: 14px; }
+#dialog .studio-policies a + a { border-top: 1px solid var(--rule); }
+#dialog .studio-policies a::after { content: "↗"; color: var(--muted); }
 
 /* ==================== STATUS, ERRORS & TOAST ==================== */
 #notice:empty { display: none; }

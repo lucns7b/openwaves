@@ -2,6 +2,87 @@ import { expect, test } from '@playwright/test'
 
 const studioURL = process.env.OPENWAVES_STUDIO_URL || 'http://localhost:8765'
 
+test('organiza as ações por item e permite editar sem sair da biblioteca', async ({ page }) => {
+  const track={id:'track',title:'Margem',description:'',archived:0}
+  const archived={id:'archived',title:'Horizonte',description:'',archived:1}
+  const recipient={id:'recipient',name:'Ouvinte',email:'old@example.test'}
+  const invite={id:'invite',recipient_id:recipient.id,recipient:recipient.name,status:'active',mode:'link',
+    created:'2026-11-30T12:00:00Z',expires_at:'2034-11-30T12:00:00Z',session_minutes:60,max_sessions:1,allow_seek:1}
+  await page.route('**/api/state',route=>route.fulfill({json:{
+    csrf:'fixture',settings:{brand:'SUNSE7'},demos:[track,archived],
+    versions:[{id:'v1',demo_id:track.id,label:'v1',duration:30},{id:'v2',demo_id:archived.id,label:'v1',duration:35}],
+    playlists:[{id:'playlist',title:'Ensaio'}],playlistItems:[{playlist_id:'playlist',demo_id:track.id}],
+    recipients:[recipient],shares:[invite],shareTracks:[{share_id:invite.id,version_id:'v1'}],history:[],
+  }}))
+  await page.route('**/api/track-edit',route=>{
+    Object.assign(track,route.request().postDataJSON())
+    return route.fulfill({json:{id:track.id}})
+  })
+  await page.route('**/api/recipient-edit',route=>{
+    Object.assign(recipient,route.request().postDataJSON())
+    return route.fulfill({json:{id:recipient.id}})
+  })
+  const invitePath='/listen/share-fixture'
+  const inviteURL=new URL(invitePath,studioURL).href
+  await page.route('**/api/link',route=>route.fulfill({json:{url:inviteURL}}))
+  await page.context().route('**'+invitePath,route=>route.fulfill({body:'Convite de teste'}))
+
+  await page.goto(studioURL)
+  const dialog=page.locator('#dialog')
+  const summary=(list: ReturnType<typeof page.locator>)=>list.locator('.row-menu > summary')
+  await page.getByRole('button',{name:'Privacidade e termos'}).click()
+  await expect(dialog.getByRole('link')).toHaveText(['Privacidade','Cookies','Termos'])
+  await dialog.getByRole('button',{name:'Fechar'}).click()
+
+  const row=page.locator('.demo-row').filter({hasText:track.title})
+  await expect(row.getByRole('button',{name:'Compartilhar'})).toBeHidden()
+  await summary(row).click()
+  await expect(row.getByRole('button',{name:'Compartilhar'})).toBeVisible()
+  await row.getByRole('button',{name:'Editar faixa'}).click()
+  await dialog.getByLabel('Título').fill('Margem final')
+  await dialog.getByRole('button',{name:'Salvar alterações'}).click()
+  await expect(row).toContainText('Margem final')
+
+  await page.getByRole('button',{name:/^Arquivadas/}).click()
+  const archivedRow=page.locator('.demo-row').filter({hasText:archived.title})
+  await summary(archivedRow).click()
+  await expect(archivedRow.getByRole('button',{name:'Restaurar faixa'})).toBeVisible()
+  await page.getByRole('button',{name:/^Playlists/}).click()
+  const playlist=page.locator('.record').filter({hasText:'Ensaio'})
+  await expect(playlist.getByRole('button',{name:'Compartilhar'})).toBeHidden()
+  await summary(playlist).click()
+  for(const action of ['Editar playlist','Capa da playlist','Compartilhar','Excluir…']){
+    await expect(playlist.getByRole('button',{name:action,exact:true})).toBeVisible()
+  }
+  await playlist.getByRole('button',{name:'Ensaio',exact:true}).click()
+  await expect(dialog.getByRole('button',{name:'Margem final',exact:true})).toBeVisible()
+  await dialog.getByRole('button',{name:'Fechar'}).click()
+
+  await page.getByRole('button',{name:'Destinatários',exact:true}).click()
+  const person=page.locator('.record').filter({hasText:recipient.name})
+  await summary(person).click()
+  await person.getByRole('button',{name:'Editar destinatário'}).click()
+  await dialog.getByLabel('E-mail (opcional)').fill('new@example.test')
+  await dialog.getByRole('button',{name:'Salvar alterações'}).click()
+  await expect(person).toContainText('new@example.test')
+
+  await page.getByRole('button',{name:'Compartilhamentos',exact:true}).click()
+  await page.locator('[data-act="share-detail"]').click()
+  await expect(dialog.getByRole('button',{name:'Margem final · v1',exact:true})).toBeVisible()
+  const footer=dialog.locator('.modal-footer')
+  await expect(footer.getByRole('button',{name:'Ver atividade'})).toBeVisible()
+  await expect(footer.getByRole('button',{name:'Ver link e código'})).toBeVisible()
+  const popup=page.waitForEvent('popup')
+  await footer.getByRole('button',{name:'Abrir convite'}).click()
+  await expect(await popup).toHaveURL(inviteURL)
+
+  await page.setViewportSize({width:390,height:760})
+  await summary(footer).click()
+  const action=await footer.getByRole('button',{name:'Revogar',exact:true}).boundingBox()
+  expect(action?.x).toBeGreaterThan(0)
+  expect(action!.x+action!.width).toBeLessThanOrEqual(390)
+})
+
 test('mostra métricas do convite e revela a conexão somente ao abrir os detalhes',async({page})=>{
   const invite={id:'fixture-invite',recipient:'Ouvinte de teste',status:'active',mode:'code',created:'2026-11-30T12:00:00Z',
     expires_at:'2034-11-30T12:00:00Z',session_minutes:60,max_sessions:1,allow_seek:1}
@@ -15,7 +96,7 @@ test('mostra métricas do convite e revela a conexão somente ao abrir os detalh
   })
   await page.goto(studioURL)
   await page.getByRole('button',{name:'Compartilhamentos',exact:true}).click()
-  await page.getByRole('button',{name:'Gerenciar',exact:true}).click()
+  await page.locator('[data-act="share-detail"]').click()
   await page.getByRole('button',{name:'Ver atividade',exact:true}).click()
   await expect(page.getByRole('heading',{name:'Atividade do convite',exact:true})).toBeVisible()
   await expect(page.getByText('1 min 4 s',{exact:true})).toBeVisible()
@@ -68,6 +149,7 @@ test('convite individual mantém sua faixa e seleção múltipla abre uma playli
   await page.getByRole('button', { name:'Selecionar', exact:true }).click()
   await page.getByRole('checkbox', { name: 'Selecionar Horizonte para a playlist' }).check()
   await page.getByRole('checkbox', { name: 'Selecionar Margem para a playlist' }).check()
+  await page.locator('.demo-row').filter({ hasText: 'Margem' }).locator('.row-menu > summary').click()
   await page.locator('.demo-row').filter({ hasText: 'Margem' }).getByRole('button', { name: 'Compartilhar', exact: true }).click()
   const single = page.getByRole('dialog', { name: 'Compartilhar faixa' })
   await expect(single.locator('.share-track-list li')).toHaveText(['Margem · v1'])
@@ -117,6 +199,7 @@ test('convite mantém escolhas, cadastra destinatário e continua a publicação
   })
 
   await page.goto(studioURL)
+  await page.locator('.demo-row').locator('.row-menu > summary').click()
   await page.locator('.demo-row').getByRole('button', { name: 'Compartilhar' }).click()
   const wizard = page.getByRole('dialog', { name: 'Compartilhar faixa' })
   const step = (name: string) => wizard.locator('[data-share-step="' + name + '"]')
@@ -186,6 +269,7 @@ test('destinatário sem e-mail pode ser completado na etapa Acesso', async ({ pa
       route.fulfill({json:{id:'listener',email:'ouvinte@example.test'}})
   })
   await page.goto(studioURL)
+  await page.locator('.demo-row').locator('.row-menu > summary').click()
   await page.locator('.demo-row').getByRole('button',{name:'Compartilhar',exact:true}).click()
   const wizard=page.getByRole('dialog',{name:'Compartilhar faixa'})
   await wizard.getByRole('button',{name:'Continuar'}).click()
@@ -218,7 +302,7 @@ for(const workflow of ['convite','playlist']){
       await page.getByRole('button',{name:/^Playlists/}).click()
       await page.getByRole('button',{name:'Nova playlist'}).click()
     }
-    await page.getByRole('dialog').getByRole('button',{name:'Importar demo'}).click()
+    await page.getByRole('dialog').getByRole('button',{name:'Importar faixa'}).click()
     await page.locator('input[type="file"]').setInputFiles({name:'Margem.wav',mimeType:'audio/wav',buffer:Buffer.from('fixture')})
     await page.getByRole('button',{name:'Importar e continuar'}).click()
     if(workflow==='convite'){

@@ -53,7 +53,7 @@ def choices(data, key, optional=False):
 
 def email_address(data):
     email = field(data, "email", 254, True)
-    if email and not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email):
+    if email and not re.fullmatch(r"[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+", email):
         raise Invalid("Informe um e-mail válido.")
     return email
 
@@ -100,7 +100,10 @@ class Studio:
                 "recipients": "SELECT * FROM recipients ORDER BY name",
                 "shares": "SELECT * FROM shares ORDER BY created DESC, rowid DESC",
                 "shareTracks": "SELECT share_id,version_id,position FROM share_tracks ORDER BY share_id,position",
-                "history": "SELECT * FROM history ORDER BY id DESC LIMIT 200",
+                "history": """SELECT id, CASE action
+                    WHEN 'Demo restaurada' THEN 'Faixa restaurada'
+                    WHEN 'Demo arquivada' THEN 'Faixa arquivada'
+                    ELSE action END AS action, resource, created FROM history ORDER BY id DESC LIMIT 200""",
                 "artwork": """SELECT kind,'' AS id FROM workspace_artwork
                     UNION ALL SELECT 'track',id FROM track_artwork
                     UNION ALL SELECT 'playlist',id FROM playlist_artwork""",
@@ -168,7 +171,7 @@ class Studio:
                         demo = uid()
                         db.execute("INSERT INTO demos(id,title,description,created) VALUES(?,?,?,?)", (demo,title,description,now()))
                     elif not db.execute("SELECT 1 FROM demos WHERE id=? AND archived=0", (demo,)).fetchone():
-                        raise Invalid("A demo está arquivada.")
+                        raise Invalid("A faixa está arquivada.")
                     db.execute("INSERT INTO versions VALUES(?,?,?,?,?,?,?,?)",
                                (version,demo,label,now(),source.suffix,info["duration"],info["sha256"],json.dumps(info["peaks"])))
                     source.rename(dest)
@@ -188,9 +191,28 @@ class Studio:
                 demo = self.store.one("SELECT * FROM demos WHERE id=?", (ident,))
                 with self.store.connect() as db:
                     db.execute("UPDATE demos SET archived=? WHERE id=?", (int(not demo["archived"]),ident))
-                    self.store.log(db, "Demo restaurada" if demo["archived"] else "Demo arquivada", ident)
+                    self.store.log(db, "Faixa restaurada" if demo["archived"] else "Faixa arquivada", ident)
                 return {}
             raise Invalid("Ação desconhecida.")
+
+    def edit_track(self, data):
+        ident, title = field(data, "id"), field(data, "title")
+        with self.lock, self.store.connect() as db:
+            track = db.execute("SELECT title,description FROM demos WHERE id=?", (ident,)).fetchone()
+            if not track:
+                raise Invalid("Faixa não encontrada.")
+            description = field(data, "description", 1500, True) if "description" in data else track["description"]
+            if (title, description) != tuple(track):
+                # The Worker keeps the original publication metadata when a draft resumes.
+                pending = db.execute("""SELECT 1 FROM share_tracks t
+                    JOIN versions v ON v.id=t.version_id JOIN shares s ON s.id=t.share_id
+                    WHERE v.demo_id=? AND (s.id=? OR (s.status='draft' AND t.watermark IS NOT NULL)) LIMIT 1""",
+                    (ident, self.publishing)).fetchone()
+                if pending:
+                    raise Invalid("Conclua ou revogue a publicação pendente desta faixa antes de editar.")
+                db.execute("UPDATE demos SET title=?,description=? WHERE id=?", (title, description, ident))
+                self.store.log(db, "Faixa editada", ident)
+        return {"id": ident}
 
     def set_primary_version(self, data):
         demo_id, version_id = field(data, "demo"), field(data, "version")
@@ -284,6 +306,18 @@ class Studio:
             self.store.log(db, "Destinatário adicionado", ident)
         return {"id": ident}
 
+    def edit_recipient(self, data):
+        ident, name = field(data, "id"), field(data, "name")
+        with self.lock, self.store.connect() as db:
+            recipient = db.execute("SELECT name,email FROM recipients WHERE id=?", (ident,)).fetchone()
+            if not recipient:
+                raise Invalid("Destinatário não encontrado.")
+            email = email_address(data) if "email" in data else recipient["email"]
+            if (name, email) != tuple(recipient):
+                db.execute("UPDATE recipients SET name=?,email=? WHERE id=?", (name, email, ident))
+                self.store.log(db, "Destinatário editado", ident)
+        return {"id": ident}
+
     def add_recipient_email(self, data):
         ident, email = field(data,"id"), email_address(data)
         if not email:
@@ -300,30 +334,35 @@ class Studio:
         return {"id": ident, "email": email}
 
     def playlist(self, data):
-        title, items = field(data,"title"), choices(data,"items")
-        ident = data.get("id") or uid()
+        existing_id = field(data, "id", 36, True)
+        title = field(data, "title")
+        items = choices(data, "items", optional=bool(existing_id) and "items" in data)
+        ident = existing_id or uid()
         with self.lock, self.store.connect() as db:
-            if data.get("id"):
-                self.store.one("SELECT id FROM playlists WHERE id=?", (ident,))
-                db.execute("UPDATE playlists SET title=? WHERE id=?", (title,ident))
-                db.execute("DELETE FROM playlist_items WHERE playlist_id=?", (ident,))
+            previous_items = set()
+            if existing_id:
+                updated = db.execute("UPDATE playlists SET title=? WHERE id=?", (title, ident))
+                if not updated.rowcount:
+                    raise Invalid("Playlist não encontrada.")
+                previous_items = {row["demo_id"] for row in db.execute(
+                    "SELECT demo_id FROM playlist_items WHERE playlist_id=?", (ident,))}
             else:
-                db.execute("INSERT INTO playlists(id,title) VALUES(?,?)", (ident,title))
-            for pos, demo in enumerate(items):
-                if not db.execute("SELECT id FROM demos WHERE id=? AND archived=0",(demo,)).fetchone():
-                    raise Invalid("Selecione demos ativas.")
-                db.execute("INSERT INTO playlist_items VALUES(?,?,?)",(ident,demo,pos))
+                db.execute("INSERT INTO playlists(id,title) VALUES(?,?)", (ident, title))
+            for track_id in set(items) - previous_items:
+                if not db.execute("SELECT id FROM demos WHERE id=? AND archived=0", (track_id,)).fetchone():
+                    raise Invalid("Adicione apenas faixas ativas.")
+            if existing_id:
+                db.execute("DELETE FROM playlist_items WHERE playlist_id=?", (ident,))
+            db.executemany("INSERT INTO playlist_items VALUES(?,?,?)",
+                           ((ident, track_id, position) for position, track_id in enumerate(items)))
             self.store.log(db, "Playlist salva", ident)
         return {"id": ident}
 
     def share(self, data):
-        recipient = self.store.one("SELECT * FROM recipients WHERE id=?", (field(data,"recipient"),))
+        recipient_id = field(data,"recipient")
         mode = field(data,"mode")
-        email = recipient["email"] if mode in {"email", "google"} else ""
         if mode not in {"link","code","email","google"}:
             raise Invalid("A modalidade precisa de um destinatário compatível.")
-        if mode in {"email", "google"} and not email:
-            raise Invalid("Esta modalidade exige um destinatário com e-mail.")
         share_id = field(data, "id", 36, True) or uid()
         if not re.fullmatch("[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}", share_id):
             raise Invalid("Identificador do convite inválido.")
@@ -355,9 +394,9 @@ class Studio:
         versions = list(dict.fromkeys(versions))
         if not 1 <= len(versions) <= 20:
             raise Invalid("Escolha de 1 a 20 versões por compartilhamento.")
-        spec = (recipient["id"], recipient["name"], email, mode, expires, limit, sessions, minutes, int(seek))
+        spec = (recipient_id, mode, expires, limit, sessions, minutes, int(seek))
         with self.lock, self.store.connect() as db:
-            existing = db.execute("""SELECT recipient_id,recipient,email,mode,expires_at,max_plays,
+            existing = db.execute("""SELECT recipient_id,mode,expires_at,max_plays,
                 max_sessions,session_minutes,allow_seek,status FROM shares WHERE id=?""", (share_id,)).fetchone()
             if existing:
                 saved_versions = [row["version_id"] for row in db.execute(
@@ -367,9 +406,15 @@ class Studio:
                 if existing["status"] == "revoked":
                     raise Invalid("Este convite já foi revogado.")
                 return {"id": share_id}
-            db.execute("""INSERT INTO shares(id,recipient_id,recipient,email,mode,expires_at,max_plays,
-                max_sessions,session_minutes,allow_seek,created) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
-                (share_id,*spec,now()))
+            recipient = db.execute("SELECT name,email FROM recipients WHERE id=?", (recipient_id,)).fetchone()
+            if not recipient:
+                raise Invalid("Destinatário não encontrado.")
+            email = recipient["email"] if mode in {"email", "google"} else ""
+            if mode in {"email", "google"} and not email:
+                raise Invalid("Esta modalidade exige um destinatário com e-mail.")
+            db.execute("""INSERT INTO shares(id,recipient_id,mode,expires_at,max_plays,max_sessions,
+                session_minutes,allow_seek,recipient,email,created) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+                (share_id,*spec,recipient["name"],email,now()))
             for pos, version in enumerate(versions):
                 if not db.execute("""SELECT v.id FROM versions v JOIN demos d ON d.id=v.demo_id
                                     WHERE v.id=? AND d.archived=0""",(version,)).fetchone():
