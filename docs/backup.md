@@ -2,7 +2,7 @@
 
 ## Estúdio
 
-Em **Configurações → Backup local**, gere um ZIP com o SQLite consistente, originais, chaves e registros de marcação. Também é possível parar o estúdio e usar `python3 -m studio backup /caminho/privado/openwaves.zip` no mesmo ambiente. No Docker, o backup do painel aparece no volume `library` sob `/data/backups`. Use `docker compose cp studio:/data/backups/NOME.zip /caminho/privado/` para guardar uma cópia em armazenamento criptografado. O ZIP contém chaves em claro e deve ficar fora de repositórios e pastas sincronizadas.
+Em **Configurações → Backup e recuperação → Criar backup**, gere um ZIP com o SQLite, os originais, as chaves, os registros de marcação e as cópias rastreáveis em WAV. Também é possível parar o Studio e usar `python3 -m studio backup /caminho/privado/openwaves.zip` no mesmo ambiente. No Docker, o backup do painel aparece no volume `library` sob `/data/backups`. Use `docker compose cp studio:/data/backups/NOME.zip /caminho/privado/` para guardar uma cópia em armazenamento criptografado. O ZIP contém chaves em claro e deve ficar fora de repositórios e pastas sincronizadas.
 
 Recupere em diretório vazio e ainda inexistente com `OPENWAVES_HOME=/caminho/privado/recuperado python3 -m studio restore /caminho/privado/openwaves.zip`. No Docker, monte um novo volume e a cópia do ZIP somente para leitura, use um subdiretório novo dentro do volume como `OPENWAVES_HOME`, então aponte o estúdio recuperado ao diretório que passou pela validação. O restaurador verifica caminhos, estrutura SQLite, integridade e presença dos originais.
 

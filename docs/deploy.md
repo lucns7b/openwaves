@@ -16,6 +16,22 @@ A sala entrega o conteúdo ao ouvinte mesmo quando o estúdio estiver desligado.
 
 Para habilitar convites com Google, siga a configuração do [login com Google](google-oauth.md).
 
+## Teste local de e-mail
+
+O ambiente Compose de desenvolvimento usa uma caixa de teste dentro do Worker. Solicite um código na página do convite e use o identificador administrativo do compartilhamento obtido do estado autenticado do Studio.
+
+```bash
+docker compose exec -T worker node -e '
+const id = process.argv[1];
+const token = require("node:fs").readFileSync("/bridge/admin-token", "utf8").trim();
+fetch("http://127.0.0.1:8787/api/admin/shares/" + encodeURIComponent(id) + "/dev-mail", {
+  headers: { Authorization: "Bearer " + token }
+}).then(async response => {
+  if (!response.ok) process.exitCode = 1;
+  else console.log((await response.json()).code);
+})' ID_DO_COMPARTILHAMENTO
+```
+
 ## Sala via túnel WSL
 
 Para servir a sala a partir de um host com Docker e cloudflared, use o projeto Compose separado:

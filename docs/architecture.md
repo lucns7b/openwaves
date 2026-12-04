@@ -5,15 +5,18 @@ flowchart LR
     A["Estúdio local · Python / SQLite"] --> B["audiowmark e FFmpeg"]
     B --> A
     A -->|"HLS marcado e metadados"| W["Worker · Hono"]
+    A -->|"Download autenticado"| C["Cópia WAV por destino"]
     W --> D["D1 · autorização, quotas e eventos"]
     W --> R["R2 Standard privado"]
     W --> E["Resend · OTP"]
     O["Ouvinte · React / WaveSurfer / HLS"] --> W
 ```
 
-O SQLite do estúdio contém catálogo de demos, versões, playlists, destinatários, registros de aquisição e relacionamentos forenses. Cada origem é copiada para o diretório privado com SHA-256, título, descrição, data, duração e prévia de picos. O original local fica separado do processamento. O FFmpeg limita protocolos e formatos aceitos e decodifica mono ou estéreo para PCM a 48 kHz. O processo aceita até 30 minutos e 512 MiB por arquivo.
+O SQLite do estúdio contém o catálogo de faixas, versões, playlists, destinatários e registros de marcação. Cada original fica no armazenamento privado com SHA-256, título, descrição, data, duração e picos para a forma de onda. O FFmpeg limita protocolos e formatos aceitos e decodifica mono ou estéreo para PCM a 48 kHz. O processo aceita até 30 minutos e 512 MiB por arquivo.
 
 O estúdio usa HMAC-SHA256 com um segredo exclusivo para derivar um identificador forense de 128 bits por versão e compartilhamento. Uma chave independente controla o audiowmark. A interface de marcação aceita outro provedor com operações de incorporação e leitura. O FFmpeg codifica AAC-LC a 192 kb/s em segmentos MPEG-TS de seis segundos. A cópia decodificada do manifesto precisa produzir o identificador esperado. Os objetos são enviados por uma API protegida, com um registro de conteúdo validado em D1 antes de a coleção ficar disponível.
+
+Cópias rastreáveis em WAV usam um identificador distinto dos convites e são verificadas antes do download. O Studio registra a marca, a versão, o destino, a data e o SHA-256 do WAV. A análise de um arquivo consulta os registros de convites e de cópias; os WAVs para download ficam no armazenamento privado do Studio.
 
 O link usa um identificador público no caminho e um segredo no fragmento. A SPA remove o fragmento da barra de endereços e o mantém em memória durante a autenticação. A sessão fica em cookie HttpOnly com escopo do host. Ela expira pelo menor prazo entre duração configurada e validade do convite. O backend limita sessões de navegador por compartilhamento. Abas com o mesmo cookie usam a mesma sessão.
 

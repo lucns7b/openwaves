@@ -1,69 +1,85 @@
 # OpenWaves
 
-Sala privada de escuta da SUNSE7 e estúdio local para organizar demos, gerar cópias individuais e investigar marcas em arquivos suspeitos. O estúdio guarda os originais e as chaves. A distribuição usa Workers, D1 e R2 privado. Depois de publicar uma cópia, o estúdio pode ser encerrado enquanto os ouvintes continuam com acesso à sala.
+Estúdio para organizar gravações, comparar versões, compartilhar áudio com acesso controlado e rastrear cópias distribuídas. O OpenWaves pode usar a identidade visual de cada projeto. A instalação da SUNSE7 usa o [Studio](https://openwaves.sunse7.com.br/) para administração e a [página de convites](https://play.sunse7.com.br/) para ouvintes.
 
-## Executar localmente
+## O que você pode fazer
 
-No Windows com WSL2 e Docker dentro do Ubuntu, execute na pasta do projeto:
+| Para | Onde ir |
+| --- | --- |
+| Importar uma gravação, enviar versões e escolher a principal | **Faixas** |
+| Ouvir e comparar mixes no mesmo ponto da faixa | **Player do Studio** |
+| Enviar uma faixa ou playlist com acesso controlado | **Compartilhamentos** |
+| Gerar um WAV com uma marca exclusiva para um estúdio, plataforma ou parceiro | **Faixas → ⋯ → Gerar cópia rastreável** |
+| Analisar um arquivo suspeito ou baixar novamente uma cópia | **Rastreamento** |
+
+### Convites privados
+
+Compartilhe pelo menu da faixa ou da playlist, ou crie um convite em **Compartilhamentos**. Escolha o destinatário, a modalidade de acesso, a validade e os limites de reprodução e de sessão. O Studio valida a marca de cada áudio antes da publicação.
+
+- **Link e código do convite** são duas formas de abrir o mesmo convite. Quem recebeu o link pode abri-lo diretamente.
+- **Código fixo** funciona como senha quando essa modalidade está ativa. Envie-o por um canal separado.
+- **Código por e-mail** e **conta Google** verificam o endereço cadastrado para o convite.
+
+O Studio permite recuperar o link, consultar a atividade e revogar o acesso. A prévia administrativa usa o player do Studio e preserva a cota do convite.
+
+### Cópias rastreáveis
+
+1. Importe o áudio ou abra uma faixa existente. No menu **⋯**, escolha **Gerar cópia rastreável**.
+2. Selecione a versão, informe o destino e baixe o WAV. Gere uma cópia para cada destino, como SoundCloud ou um estúdio parceiro. O original fica na biblioteca.
+3. Se encontrar uma gravação suspeita, envie o arquivo em **Rastreamento → Analisar arquivo**. Quando a marca é reconhecida, o Studio indica a faixa, a versão, o destino e a data em que a cópia foi gerada.
+
+Uma correspondência identifica a cópia distribuída. Identificar quem a publicou exige outras evidências. O processamento do áudio pode tornar o resultado inconclusivo. Os testes de compressão do projeto usam conversões locais.
+
+## Rodar localmente
+
+Clone o repositório e abra a pasta do projeto.
+
+```bash
+git clone https://github.com/lucns7b/openwaves.git
+cd openwaves
+```
+
+**Windows com WSL2 e Docker no Ubuntu**
 
 ```powershell
 ./scripts/start.ps1
 ```
 
-No Linux, execute `sh scripts/start.sh`. Os serviços ficam em [Estúdio local](http://localhost:8765) e [Sala de escuta](http://localhost:8787). Os volumes Docker guardam os arquivos privados fora do código e das pastas sincronizadas. Para ler a credencial administrativa na sua sessão local:
+**Linux com Docker Compose**
+
+```bash
+sh scripts/start.sh
+```
+
+Abra o [Studio local](http://localhost:8765/) ou a [entrada de ouvintes](http://localhost:8787/). Para obter a credencial administrativa local, rode no mesmo ambiente do Docker:
 
 ```bash
 docker compose exec -T studio cat /data/admin-login.txt
 ```
 
-No Windows com Docker no Ubuntu, use `wsl -- docker compose exec -T studio cat /data/admin-login.txt`. Trate o conteúdo como uma senha. Mantenha a porta do estúdio restrita a loopback.
+No Windows, prefixe o comando com `wsl --`. A credencial é privada. Mantenha a porta local do Studio restrita ao loopback. Os originais, as chaves e os dados administrativos ficam em volumes do Docker. Use `docker compose stop` para pausar os serviços e manter os volumes.
 
-1. Entre no estúdio e clique em **Importar demo**. Escolha o arquivo e confirme o título sugerido. A faixa aparece no player após a importação. Para ouvi-la mais tarde, clique no título ou em ▶ na biblioteca. Use o seletor do player para comparar versões.
-   A escuta administrativa gera uma prévia MP3 local, disponível apenas com sessão do estúdio. Ela não consome reproduções de convites. As prévias ficam na pasta privada `previews` e podem ser regeneradas a partir dos originais.
-   Clique em **Compartilhar** na faixa ou no player para abrir o convite com aquela versão selecionada. Caso ainda não haja destinatários, o estúdio pede o cadastro e retorna ao convite.
-2. Em **Compartilhamentos**, escolha o destinatário, as versões ou a playlist e a modalidade. Defina limite de reproduções, expiração, duração e concorrência das sessões. Um limite em branco significa reproduções ilimitadas.
-3. Abra o rascunho e selecione **Marcar, validar e publicar**. Uma cópia que falhar na detecção após AAC/HLS fica bloqueada. Copie o link gerado. Para convites com código fixo, forneça o código ao destinatário por outro canal.
-4. Abra o convite na sala e clique em **Reproduzir**. Confira o consumo em **Histórico**. Para validar revogação, revogue o compartilhamento pelo estúdio e tente retomar no navegador.
-5. Em **Rastreamento**, envie uma cópia suspeita para análise local. O relatório mostra candidatos, hash e registros vinculados. A associação aponta qual cópia foi detectada.
+Para configurar Google, Resend, Cloudflare Access ou o domínio dos ouvintes, siga o [guia de deploy](docs/deploy.md). Para testar o envio de códigos em desenvolvimento, use a [caixa de teste local](docs/deploy.md#teste-local-de-e-mail). O [guia de backup e recuperação](docs/backup.md) cobre os dados do Studio e da distribuição.
 
-### E-mail simulado
+## Desenvolvimento
 
-O ambiente local usa uma caixa de teste acessível somente com a credencial administrativa do Worker em loopback. Solicite o código na sala, copie o identificador do compartilhamento no estúdio e use o terminal local:
+O Studio usa Python e SQLite, com FFmpeg e audiowmark para processamento. A interface dos ouvintes usa React e HLS. O Worker usa Hono, D1 e R2 privado. Veja a [arquitetura](docs/architecture.md).
 
-```bash
-docker compose exec -T worker node -e '
-const id = process.argv[1];
-const token = require("node:fs").readFileSync("/bridge/admin-token","utf8").trim();
-fetch("http://127.0.0.1:8787/api/admin/shares/"+id+"/dev-mail",
-{headers:{Authorization:"Bearer "+token}}).then(async r => {
-  if (!r.ok) process.exitCode = 1;
-  else console.log((await r.json()).code);
-})' ID_DO_COMPARTILHAMENTO
-```
-
-Para interromper os serviços e manter os dados, use `docker compose stop`.
-
-## Verificação
-
-As evidências do refinamento e o estado de cada fase estão no [roadmap](docs/roadmap.md). A configuração do quarto modo de convite está no [guia do Google](docs/google-oauth.md).
-
-Use Node 24 LTS e npm com o lockfile. O projeto fixa Wrangler 4.169.1, com o Miniflare da mesma versão de runtime.
+Com Node 24 LTS, Python 3.11 ou superior e os serviços Docker Compose em execução:
 
 ```bash
 npm ci
 npm run check
 npm run build
 npm test
-python -m unittest discover -s tests -p 'test_*.py'
+python3 -m unittest discover -s tests -p 'test_*.py'
 npx playwright install chromium
 npm run test:browser
 ```
 
-Os testes Playwright usam os serviços Compose ligados e criam apenas registros e áudio sintéticos no estúdio. Em Windows com Docker no WSL, o teste usa `wsl -- docker` automaticamente. Para usar o Edge instalado, configure `OPENWAVES_BROWSER_CHANNEL=msedge`. O backend roda em workerd local com D1 e R2 emulados. O benchmark usa os executáveis audiowmark, FFmpeg, FFprobe e PulseAudio dentro do Docker.
+Use uma instância de desenvolvimento para rodar o Playwright. Os testes criam áudio e registros sintéticos. Para testar com o Edge instalado, configure `OPENWAVES_BROWSER_CHANNEL=msedge`.
 
-- [Arquitetura](docs/architecture.md)
-- [Relatório de segurança](docs/security.md)
-- [Benchmark e amostras A/B](docs/benchmark.md)
-- [Deploy na Cloudflare](docs/deploy.md)
-- [Backup e recuperação](docs/backup.md)
-- [Licenças](docs/licenses.md)
+- [Histórico de alterações](CHANGELOG.md)
+- [Segurança e privacidade](docs/security.md)
+- [Benchmark de áudio](docs/benchmark.md)
+- [Licenças de dependências e ativos](docs/licenses.md)
